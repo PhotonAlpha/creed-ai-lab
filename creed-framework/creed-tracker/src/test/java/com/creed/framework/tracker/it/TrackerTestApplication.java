@@ -46,6 +46,28 @@ public class TrackerTestApplication {
             }
         }
 
+        @GetMapping("/api/cookies")
+        String cookies(HttpServletResponse response) {
+            response.addCookie(new jakarta.servlet.http.Cookie("a", "1"));
+            response.addCookie(new jakarta.servlet.http.Cookie("b", "2"));
+            return "cookies";
+        }
+
+        /** Blocked and allowed headers / cookies every way they can be added, then committed before the filter's after-code. */
+        @GetMapping("/api/blacklist")
+        void blacklist(HttpServletRequest request, HttpServletResponse response) throws java.io.IOException {
+            response.setHeader("X-Secret", "s");
+            response.addHeader("x-secret", "s2");
+            response.setIntHeader("X-Secret", 1);
+            response.setHeader("X-Keep", "k");
+            response.addCookie(new jakarta.servlet.http.Cookie("a", "1"));
+            response.addHeader("Set-Cookie", "b=2; Path=/");
+            response.addHeader("Set-Cookie", "c=3; Path=/");
+            request.getSession(true);                       // Tomcat adds JSESSIONID past every wrapper
+            response.flushBuffer();                         // committed: nothing can be removed after this
+            response.getWriter().write("done");
+        }
+
         @GetMapping("/api/big-header")
         String bigHeader(HttpServletResponse response) {
             response.setHeader("X-Big", "b".repeat(10_000));

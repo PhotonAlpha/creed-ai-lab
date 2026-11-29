@@ -24,6 +24,8 @@ import static org.assertj.core.api.Assertions.assertThat;
                 "logbook.filter.enabled=true",
                 "logbook.format.style=splunk",
                 "logging.level.creed.tracker=INFO",
+                // as veracode does: the sink sees these masked, the header figures must not
+                "logbook.obfuscate.headers=Cookie,Set-Cookie",
         })
 @ExtendWith(OutputCaptureExtension.class)
 class TrackerJourneyTest {
@@ -34,10 +36,15 @@ class TrackerJourneyTest {
     private final HttpClient http = HttpClient.newHttpClient();
 
     private HttpResponse<String> send(String method, String path, String sid) throws Exception {
+        return sendCookies(method, path, sid == null ? null : "sid=" + sid);
+    }
+
+    private HttpResponse<String> sendCookies(String method, String path, String sid, String... more) throws Exception {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
                 .method(method, HttpRequest.BodyPublishers.noBody());
         if (sid != null) {
-            builder.header("Cookie", "sid=" + sid);
+            builder.header("Cookie", String.join("; ", java.util.stream.Stream.concat(
+                    java.util.stream.Stream.of(sid), java.util.Arrays.stream(more)).toList()));
         }
         return http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
     }
@@ -61,15 +68,38 @@ class TrackerJourneyTest {
         assertThat(output.getOut())
                 .contains("sid=" + sid + " journey started at POST /api/connection")
                 // the inbound request and response of /api/journey (Logbook flips origin= on a response: direction= does not) ...
-                .containsPattern(inboundJourney + "\\S+ origin=remote type=request .*uri=http://localhost:" + port + "/api/journey")
-                .containsPattern(inboundJourney + "\\S+ origin=local type=response .*status=200")
+                .containsPattern(inboundJourney + "\\S+ headerBytes=\\d+ headerCount=\\d+ cookies=1 origin=remote type=request .*uri=http://localhost:" + port + "/api/journey")
+                .containsPattern(inboundJourney + "\\S+ headerBytes=\\d+ headerCount=\\d+ cookies=0 origin=local type=response .*status=200")
                 // ... the call it made on a virtual thread, outbound: no sid - the application's own work, found by traceId ...
                 .containsPattern("(?m)^.* " + outboundEcho + "origin=local type=request .*uri=http://localhost:" + port + "/api/echo")
                 .containsPattern("(?m)^.* " + outboundEcho + "origin=remote type=response .*status=200")
                 .doesNotContainPattern("sid=\\S+ direction=outbound")
                 // ... and that call arriving, inbound - it carried no cookie, so it is outside the journey
-                .containsPattern("sid=- direction=inbound peer=\\S+ origin=remote type=request .*/api/echo")
+                .containsPattern("sid=- direction=inbound peer=\\S+ headerBytes=\\d+ headerCount=\\d+ cookies=0 origin=remote type=request .*/api/echo")
                 .contains("creed.tracker.http.inbound", "creed.tracker.http.outbound");
+    }
+
+    @Test
+    void inboundLinesCarryTheRawHeaderSizeAndCookieCountThoughLogbookMasksThem(CapturedOutput output) throws Exception {
+        String sid = connect();
+
+        // three cookies, one of them 3000 bytes - Logbook prints the Cookie header as XXX
+        sendCookies("GET", "/api/cookies", "sid=" + sid, "theme=dark", "big=" + "c".repeat(3000));
+
+        String out = output.getOut();
+        java.util.regex.Matcher request = java.util.regex.Pattern.compile("sid=" + sid
+                + " direction=inbound peer=\\S+ headerBytes=(\\d+) headerCount=\\d+ cookies=3 origin=remote type=request .*/api/cookies").matcher(out);
+        assertThat(request.find()).as("request line with headerBytes / cookies=3").isTrue();
+        assertThat(Long.parseLong(request.group(1))).isGreaterThan(3000);
+        // the response: two Set-Cookie headers, under 1KB
+        java.util.regex.Matcher response = java.util.regex.Pattern.compile("sid=" + sid
+                + " direction=inbound peer=\\S+ headerBytes=(\\d+) headerCount=\\d+ cookies=2 origin=local type=response .*status=200").matcher(out);
+        assertThat(response.find()).as("response line with headerBytes / cookies=2").isTrue();
+        assertThat(Long.parseLong(response.group(1))).isBetween(128L, 1024L);
+        assertThat(out)
+                .doesNotContain("c".repeat(3000))
+                // outbound lines have no servlet exchange: no figures
+                .doesNotContainPattern("direction=outbound peer=\\S+ headerBytes=");
     }
 
     @Test
@@ -83,7 +113,7 @@ class TrackerJourneyTest {
         assertThat(big.headers().firstValue("X-Big")).isEmpty();
         assertThat(output.getOut())
                 // the request was logged before the application ran ...
-                .containsPattern("sid=" + sid + " direction=inbound peer=\\S+ origin=remote type=request .*/api/big-header")
+                .containsPattern("sid=" + sid + " direction=inbound peer=\\S+ headerBytes=\\d+ headerCount=\\d+ cookies=1 origin=remote type=request .*/api/big-header")
                 // ... and the tracker names what the 500 hides
                 .containsPattern("WARN .*sid=" + sid + " GET /api/big-header response headers ~\\d+ bytes exceed 8192 bytes"
                         + " .*instead of status 200; largest headers: X-Big=10")

@@ -55,5 +55,14 @@ public class TrackerProperties {
     public static class Logbook {
         /** Replace Logbook's Sink with {@code TrackingSink} (sid + direction on each line, one logger per direction). */
         private boolean enabled = true;
+
+        /** {@code headerBytes=… cookies=…} on inbound lines ({@code HeaderStatsFields}, a plug-in). */
+        private Toggle headerStats = new Toggle();
+    }
+
+    @Getter
+    @Setter
+    public static class Toggle {
+        private boolean enabled = true;
     }
 }

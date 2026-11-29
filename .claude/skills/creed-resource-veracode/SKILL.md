@@ -233,7 +233,7 @@ typed from `en-US.ts`, numeric `scroll.x` with a fixed-right column).
   request runs with it on the MDC - **the request thread only** (2026-11-22, asked for: the journey is requests and
   responses; work on `Concurrently`'s threads is found by traceId, the tracker has no `ThreadLocalAccessor` any more).
   Logbook's **inbound filter is on** since then and writes through the
-  tracker's `TrackingSink`: `creed.tracker.http.inbound` / `.outbound` at INFO, inbound lines `sid=… direction=inbound peer=…`,
+  tracker's `TrackingSink`: `creed.tracker.http.inbound` / `.outbound` at INFO, inbound lines `sid=… direction=inbound peer=… headerBytes=… headerCount=… cookies=…` (raw servlet headers, measured by the outermost `HeaderStatsFilter` before Logbook's masking and kept as the `RawExchange` request attribute - no ThreadLocal; response = `Set-Cookie` count, bytes approximate; an `InboundFields` plug-in, off with `creed.tracker.logbook.header-stats.enabled=false`); `creed.tracker.response-blacklist.headers/cookies` (`CREED_VERACODE_BLOCKED_HEADERS/COOKIES`, empty by default) keep named headers / Set-Cookies out of every response - wrapper drops them as added, `getSession()` scrub for Tomcat's JSESSIONID, `setHeader(name, null)` removes,
   outbound (Jira / Confluence) `direction=outbound peer=…` with no sid,
   style `splunk` (Splunk: `sid=<id> | sort _time`). This is only safe while `X-Jira-Token` / `X-Jira-User` /
   `X-Confluence-Token` / `X-Confluence-User` stay in `logbook.obfuscate.headers` and `JsonBodyOnlyStrategy` keeps

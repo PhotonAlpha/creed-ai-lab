@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class TrackerFilterTest {
 
@@ -92,5 +93,23 @@ class TrackerFilterTest {
         MockHttpServletResponse plain = new MockHttpServletResponse();
         filter().doFilter(request, plain, new MockFilterChain());
         assertThat(plain.getHeader("Set-Cookie")).doesNotContain("Secure");
+    }
+
+    @Test
+    void theSidIsRestoredEvenWhenTheHeaderCheckThrows() {
+        TrackerFilter failing = new TrackerFilter(properties, DataSize.ofKilobytes(8)) {
+            @Override
+            void checkHeaderSize(jakarta.servlet.http.HttpServletRequest request,
+                                 jakarta.servlet.http.HttpServletResponse response, String sid) {
+                throw new IllegalStateException("response recycled");
+            }
+        };
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/veracode/findings");
+        request.setCookies(new Cookie("sid", SID));
+
+        assertThatThrownBy(() -> failing.doFilter(request, new MockHttpServletResponse(), new MockFilterChain()))
+                .hasMessage("response recycled");
+        // otherwise the pooled thread stamps this sid on the next request it serves
+        assertThat(TrackerContext.current()).isNull();
     }
 }

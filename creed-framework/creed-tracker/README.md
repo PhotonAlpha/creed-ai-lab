@@ -60,6 +60,7 @@ logging:
 | `response-header` | `X-Session-Id` | 每个带 sid 的响应都会回写这个头，前端和排障时可用。留空则不写 |
 | `response-header-warn-size` | 未设置 | 响应头超过这个大小时打 WARN。未设置时取 `server.tomcat.max-http-response-header-size`（默认 8KB） |
 | `logbook.enabled` | `true` | 是否用 `TrackingSink` 替换 Logbook 默认的 Sink |
+| `logbook.header-stats.enabled` | `true` | inbound 行是否打印 `headerBytes=… headerCount=… cookies=…`（插件 `HeaderStatsFields`，见下文） |
 
 ## 工作原理
 
@@ -89,10 +90,10 @@ logging:
 splunk 风格下，每行前面会加上：
 
 ```
-sid=2f1c…e9 direction=inbound peer=10.0.0.5 origin=remote type=request method=GET uri=… 
+sid=2f1c…e9 direction=inbound peer=10.0.0.5 headerBytes=1834 headerCount=9 cookies=3 origin=remote type=request method=GET uri=… 
 direction=outbound peer=jira.example.com origin=local type=request method=POST uri=…/search/jql …
 direction=outbound peer=jira.example.com origin=remote type=response status=200 …
-sid=2f1c…e9 direction=inbound peer=10.0.0.5 origin=local type=response status=200 …
+sid=2f1c…e9 direction=inbound peer=10.0.0.5 headerBytes=412 headerCount=4 cookies=1 origin=local type=response status=200 …
 ```
 
 - **只有 inbound 行带 `sid=`**。outbound 行是应用自己的处理，可能发生在别的线程上，不带 sid；要看某个请求触发了哪些外部调用，用该请求的 traceId 查。
@@ -100,8 +101,15 @@ sid=2f1c…e9 direction=inbound peer=10.0.0.5 origin=local type=response status=
 - **不要用 Logbook 的 `origin=` 判断方向**：Logbook 在响应行上会把 origin 翻转（入站响应写 `local`，出站响应写 `remote`）。判断方向一律看 `direction=`。
 - `peer`：入站时是客户端地址，出站时是被调用的主机。
 - 还没有 sid 的请求（旅程开始前）记为 `sid=-`。
-- json 风格下，`sid`（仅 inbound）/ `direction` / `peer` 会作为字段插进 JSON 对象，而不是加在行首。
-- 响应可能在另一个线程上写出（异步完成的情况），所以 sid 按 Logbook 的 correlation id 暂存，等配对的响应写出后再取用。暂存最多 4096 条，客户端断开导致永远等不到的响应不会造成泄漏。
+- `headerBytes` / `headerCount` / `cookies`（仅 inbound，**插件，可关可删**）：请求行上是请求头的总字节数（含请求行，每个头按 `Name: value\r\n` 计）、头的行数（同名头发两次算两行）和请求带的 cookie 个数；响应行上是响应头的总字节数、行数（不含 Tomcat 提交时自己加的头）和 `Set-Cookie` 头的个数。响应的字节数含状态行和 Tomcat 提交时自己加的头（Date、Content-Type…），这部分按 128 字节估算，所以是近似值。两边 Tomcat 默认都是 8KB 上限（`server.tomcat.max-http-request-header-size` / `max-http-response-header-size`），超了请求会被直接 400（这种请求到不了过滤器，日志里没有它；看请求行的数字离 8KB 多近）、响应会被换成 500。
+  - 量的是 **原始的** `HttpServletRequest` / `HttpServletResponse`，不是 Logbook 交给 Sink 的头：那些已经按 `logbook.obfuscate.headers` 脱敏过，一个 4KB 的 `Cookie` 只剩 `XXX`，多个 `Set-Cookie` 也只剩一个值。
+  - 由最外层的 `HeaderStatsFilter`（`HIGHEST_PRECEDENCE + 1`，在 blacklist `+2`、`TrackerFilter` `+3`、Logbook `LOWEST_PRECEDENCE` 之前）测：请求头在进入时就量好，响应头在写响应行时量；两者放在 request attribute `RawExchange` 里。`TrackingSink` 沿 Logbook 请求的 `ForwardingHttpRequest.delegate()` 拆到 servlet 的 `RemoteRequest`（一个 `HttpServletRequestWrapper`）取这个 attribute——**不用 ThreadLocal**（2026-11-29 起），异步请求的响应行在别的线程写也拿得到，线程池线程上也不会残留。
+  - outbound 行没有这两个字段：没有对应的 servlet 请求，而脱敏后的头算出来的数是错的。
+  - 关闭：`creed.tracker.logbook.header-stats.enabled: false`，日志行恢复成原来的样子。
+  - 删除：删掉 `logbook/HeaderStatsFields.java` 和 `TrackerAutoConfiguration` 里的 `headerStatsFields` bean（以及上面那行属性）即可，`TrackingSink` 不用改。`HeaderStats` 留着，响应头超限的 WARN 也用它。
+  - 扩展：`TrackingSink` 会收集所有 `InboundFields` bean（按 `@Order`），把它们给出的字段加在 `peer=` 后面。要再加别的字段，写一个 `InboundFields` 的 bean 就行。插件抛异常只会丢掉它自己的字段，不会丢日志行。没有任何插件时，日志行和加这个功能之前完全一样。
+- json 风格下，`sid`（仅 inbound）/ `direction` / `peer` / `headerBytes` / `cookies` 会作为字段插进 JSON 对象，而不是加在行首。
+- 响应可能在另一个线程上写出（异步完成的情况），所以 sid 和原始的请求/响应按 Logbook 的 correlation id 暂存，等配对的响应写出后再取用。暂存最多 4096 条，客户端断开导致永远等不到的响应不会造成泄漏。
 
 ### Splunk 查询示例
 
@@ -127,6 +135,65 @@ Tomcat 11 在提交响应时发现头超过 `server.tomcat.max-http-response-hea
    ```
 
 估算方法：每个头按 `Name: value\r\n` 计算，再加 128 字节，近似状态行和 Tomcat 自己补的头。这是近似值，所以接近阈值时可能出现误报或漏报。如果要提前预警，可以把 `response-header-warn-size` 调到比阈值小一些。
+
+## 响应头 / cookie 黑名单
+
+`creed.tracker.response-blacklist.*`：名单里的响应头和 cookie 一律不会出现在响应里。两个名单都为空（默认）时，过滤器直接放行，什么都不做。
+
+```yaml
+creed:
+  tracker:
+    response-blacklist:
+      enabled: true                    # 默认 true；false = 整个功能不注册
+      headers: [X-Powered-By, Server-Timing]   # 头名，不区分大小写；写 Set-Cookie 等于删掉所有 cookie
+      cookies: [JSESSIONID]            # cookie 名，区分大小写；匹配 Set-Cookie 里 = 前面的名字
+```
+
+Servlet 没有 `removeHeader`，而且过滤器的"链后"代码执行时，响应常常已经提交（body 大、流式、`flushBuffer()`），提交后什么都删不掉。所以分三层：
+
+1. **响应包装器**：应用或后面的过滤器调用 `setHeader` / `addHeader` / `set|addIntHeader` / `set|addDateHeader` / `addCookie` 时，被拉黑的直接丢弃，根本不会写进响应。提交前后都有效。
+2. **请求包装器**：Tomcat 创建会话或换 id 时，会把 `JSESSIONID` 直接加在自己的响应上，绕过所有包装器。所以在 `getSession()` / `changeSessionId()` 之后立刻清理一次。
+3. **清理**：进链前清一次（排在前面的过滤器已经加上的头），出链后、还没提交时再清一次。删除用的是 `setHeader(name, null)`（Servlet 6.1），被保留的 `Set-Cookie` 会重新加回去。
+
+过滤器排在 `HIGHEST_PRECEDENCE + 2`，在 tracker（+3，它会加 sid cookie 和 `X-Session-Id`）和其他所有过滤器之前。所以 tracker 自己加的头也能拉黑。Logbook 在最内层，它记下的响应就是最终发出去的样子。
+
+### 各个类的分工
+
+| 类 | 作用 |
+|---|---|
+| `ResponseBlacklistProperties` | 绑定 `creed.tracker.response-blacklist.*`，只是配置 |
+| `ResponseBlacklist` | **名单本身和判定规则**，加上第 3 层的清理。不依赖过滤器，三层共用同一个实例 |
+| `BlacklistedResponse` | 第 1 层：响应包装器，每次写头时调用 `ResponseBlacklist.blocked(...)` 判断要不要丢 |
+| `SessionScrubbingRequest` | 第 2 层：请求包装器，会话 cookie 刚加上就调用 `ResponseBlacklist.scrub(...)` |
+| `ResponseBlacklistFilter` | 把上面几个串起来：进链前 `scrub`，用两个包装器跑链，出链后再 `scrub` |
+
+`ResponseBlacklist` 负责的事：
+
+- **规范化名单**：去掉空白和空项。头名统一转成小写，所以匹配不区分大小写，和 HTTP 一致。cookie 名保持原样，所以区分大小写，和浏览器一致。`isEmpty()` 为真时过滤器直接放行。
+- **判定**：
+  - `headerBlocked(name)`：按头名判断。
+  - `cookieBlocked(cookieName)`：按 cookie 名判断。
+  - `blocked(name, value)`：两者合起来判断。头名在名单里，或者它是一个 `Set-Cookie` 且 cookie 名在名单里，就算命中。cookie 名取 `Set-Cookie` 值里第一个 `=` 前面的部分（`cookieName("a=1; Path=/")` 得到 `a`），这样 `addHeader("Set-Cookie", …)` 和 `addCookie(…)` 走的是同一条规则。
+- **清理（`scrub(response)`）**：把**已经在**响应上的违规条目删掉，也就是包装器没机会拦的那些：排在前面的过滤器加的，以及 Tomcat 自己加的 `JSESSIONID`。被拉黑的头用 `setHeader(name, null)` 删除（Servlet 6.1）。`Set-Cookie` 没法单条删除，所以先整个删掉，再把保留的逐条 `addHeader` 回去，顺序不变。响应已经提交时什么都不做，因为提交后删不掉。
+
+### 为什么是真删，而不是覆盖 `getHeaderNames` / `getHeaders`
+
+覆盖 getter 只改变了**通过包装器读取**时看到的结果，不改变发出去的内容。Tomcat 提交响应时，直接序列化它内部 `coyote.Response` 的头，不会调用任何包装器的 getter。
+
+- **header 照样发出去**：内层的过滤器和 Logbook 读不到被藏的头，客户端却照样收到。日志说"没有"，实际已经发了，比不做还糟。
+- **对会话 cookie 无效**：`JSESSIONID` 是 Tomcat 在 `Request.doGetSession()` 里直接加在自己的 connector Response 上的，根本不经过包装器。只有在它加完之后、提交之前把它从底层响应上真正删掉才有效，这正是 `SessionScrubbingRequest` 调用 `scrub` 的时机。
+- **各层看到的数字一致**：因为是真删，每一层读到的都是同一份、也就是实际发出去的头。最外层的 `HeaderStatsFilter`（`+1`）量出来的 `headerBytes` / `cookies` 才可信。如果改成藏 getter，`+2` 以内和以外会看到两套数字，真实的是外层那套。
+
+覆盖**请求**的 `getHeaders` 是另一回事：它只能对应用隐藏客户端发来的头，和响应里会发出什么无关。
+
+管不到的：
+- 排在它前面的过滤器在出链后才加的头；
+- Tomcat 提交时自己加的头（`Date`、`Content-Type`、`Content-Length`、`Transfer-Encoding`）；
+- `setContentType` / `setLocale` 之类的专用方法。
+
+被丢弃的条目会在 logger `creed.tracker.response-blacklist` 上打 DEBUG。
+
+可插拔：关闭用 `enabled: false`。要删除，删掉 `blacklist/` 整个包和 `AutoConfiguration.imports` 里那一行即可，其余代码不依赖它。
 
 ## 测试
 

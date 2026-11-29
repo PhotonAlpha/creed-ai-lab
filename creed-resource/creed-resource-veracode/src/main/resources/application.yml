@@ -206,6 +206,10 @@ logbook:
 creed:
   tracker:
     start-paths: ${CREED_VERACODE_TRACKER_START_PATHS:/api/veracode/jira/connection}
+    # Headers / cookies that never leave in a response (creed-tracker README, "响应头 / cookie 黑名单"). Empty = off.
+    response-blacklist:
+      headers: ${CREED_VERACODE_BLOCKED_HEADERS:}
+      cookies: ${CREED_VERACODE_BLOCKED_COOKIES:}
 
 logging:
   level:

@@ -1,7 +1,10 @@
 package com.creed.framework.tracker;
 
+import com.creed.framework.tracker.logbook.HeaderStatsFields;
+import com.creed.framework.tracker.logbook.InboundFields;
 import com.creed.framework.tracker.logbook.TrackingSink;
 import jakarta.servlet.DispatcherType;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -54,10 +57,35 @@ public class TrackerAutoConfiguration {
     @ConditionalOnBooleanProperty(name = "creed.tracker.logbook.enabled", matchIfMissing = true)
     static class LogbookSinkConfiguration {
 
+        /** Every {@link InboundFields} bean adds fields to the inbound lines, in {@code @Order}. */
         @Bean
         @ConditionalOnMissingBean(Sink.class)
-        Sink trackingSink(HttpLogFormatter formatter) {
-            return new TrackingSink(formatter);
+        Sink trackingSink(HttpLogFormatter formatter, ObjectProvider<InboundFields> fields) {
+            return new TrackingSink(formatter, fields.orderedStream().toList());
+        }
+
+        /**
+         * Outermost of the tracker's filters - before the response blacklist ({@code +2}) and the tracker
+         * ({@code +3}), long before Logbook ({@code LOWEST_PRECEDENCE}, where the headers get masked): the request's
+         * headers are measured as the client sent them, and the {@link RawExchange} it keeps is what
+         * {@link InboundFields} plug-ins read. Ties with Boot's {@code ServerHttpObservationFilter}, which changes no
+         * header. REQUEST only: the attribute outlives the async / error dispatches of the same request.
+         */
+        @Bean
+        FilterRegistrationBean<HeaderStatsFilter> headerStatsFilter() {
+            FilterRegistrationBean<HeaderStatsFilter> registration = new FilterRegistrationBean<>(new HeaderStatsFilter());
+            registration.setName("headerStatsFilter");
+            registration.setDispatcherTypes(DispatcherType.REQUEST);
+            registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 1);
+            return registration;
+        }
+
+        /** Plug-in: off with {@code creed.tracker.logbook.header-stats.enabled=false}; delete this bean and the class to remove it. */
+        @Bean
+        @ConditionalOnBooleanProperty(name = "creed.tracker.logbook.header-stats.enabled", matchIfMissing = true)
+        @ConditionalOnMissingBean
+        HeaderStatsFields headerStatsFields() {
+            return new HeaderStatsFields();
         }
     }
 }

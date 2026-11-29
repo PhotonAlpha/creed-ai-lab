@@ -1,1 +1,2 @@
 com.creed.framework.tracker.TrackerAutoConfiguration
+com.creed.framework.tracker.blacklist.ResponseBlacklistAutoConfiguration

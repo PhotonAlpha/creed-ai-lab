@@ -16,9 +16,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.util.UrlPathHelper;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -44,8 +42,6 @@ public class TrackerFilter extends OncePerRequestFilter {
     static final Logger INBOUND = LoggerFactory.getLogger("creed.tracker.http.inbound");
 
     private static final Pattern SID = Pattern.compile("[A-Za-z0-9_-]{8,64}");
-    /** Status line and the headers Tomcat adds itself (Date, Content-Type, Transfer-Encoding...), roughly. */
-    private static final int CONTAINER_OVERHEAD = 128;
 
     private final TrackerProperties properties;
     private final long headerWarnBytes;
@@ -84,10 +80,14 @@ public class TrackerFilter extends OncePerRequestFilter {
         try {
             chain.doFilter(request, response);
         } finally {
-            if (!request.isAsyncStarted()) {
-                checkHeaderSize(request, response, sid);
+            // restored whatever the check does: a sid left on a pooled thread stamps the next request's lines
+            try {
+                if (!request.isAsyncStarted()) {
+                    checkHeaderSize(request, response, sid);
+                }
+            } finally {
+                TrackerContext.set(outer);
             }
-            TrackerContext.set(outer);
         }
     }
 
@@ -123,26 +123,16 @@ public class TrackerFilter extends OncePerRequestFilter {
     }
 
     void checkHeaderSize(HttpServletRequest request, HttpServletResponse response, String sid) {
-        Map<String, Integer> sizes = new LinkedHashMap<>();
-        long total = CONTAINER_OVERHEAD;
-        for (String name : response.getHeaderNames()) {
-            int size = 0;
-            for (String value : response.getHeaders(name)) {
-                // "Name: value\r\n"
-                size += name.length() + 4 + (value == null ? 0 : value.getBytes(StandardCharsets.UTF_8).length);
-            }
-            sizes.merge(name, size, Integer::sum);
-            total += size;
-        }
-        if (total > headerWarnBytes) {
-            String largest = sizes.entrySet().stream()
+        HeaderStats stats = HeaderStats.of(response);
+        if (stats.bytes() > headerWarnBytes) {
+            String largest = stats.perName().entrySet().stream()
                     .sorted(Map.Entry.<String, Integer>comparingByValue(Comparator.reverseOrder()))
                     .limit(5)
                     .map(e -> e.getKey() + "=" + e.getValue())
                     .collect(Collectors.joining(", "));
             INBOUND.warn("sid={} {} {} response headers ~{} bytes exceed {} bytes (server.tomcat.max-http-response-header-size):"
                             + " the container answers 500 instead of status {}; largest headers: {}",
-                    sid == null ? TrackerContext.NONE : sid, request.getMethod(), request.getRequestURI(), total,
+                    sid == null ? TrackerContext.NONE : sid, request.getMethod(), request.getRequestURI(), stats.bytes(),
                     headerWarnBytes, response.getStatus(), largest);
         }
     }
