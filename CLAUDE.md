@@ -15,7 +15,7 @@ Jakarta EE 11, Tomcat 11) · Spring Cloud **2025.1.3** · **Jackson 3** (`tools.
 · JasperReports 6.21.3 (jasper-report only) · JXLS 3.0.0 (veracode report templates)
 · RefactoringMiner 3.1.6 + JGit 6.10 + JDT 3.39 + Thymeleaf (migration-risk only; 3.1.x is Java 23 bytecode → run on JDK 25) · httpclient5 5.6.4 (Boot-managed) · json-schema-validator 3.0.9 (env-matrix; the Jackson 3 line)
 · Maven 3.9.16, local repo **`/Users/ethan/Desktop/workspace/repos`**
-(not `~/.m2`) · frontend React 19 + TS + Vite 8 + **antd 5** + Ant Design Pro 2 + AntV G6 5 ·
+(not `~/.m2`) · frontend React 19 + TS + Vite 8 + **antd 5** + Ant Design Pro 2 + AntV G6 5 + Splunk RUM (`@splunk/otel-web` 3.2.0, off unless configured) ·
 PostgreSQL on the `creed-artifactory-db` container (env-matrix and migration-risk — the latter also MySQL 8 via its `mysql` profile; veracode's report templates: an H2 file under `data/veracode/`, PostgreSQL with profile `postgres`; everything else is in-memory).
 
 Versions live in the root `pom.xml`. Only pin in a module pom when the BOM doesn't manage the
@@ -69,7 +69,7 @@ mvn -pl <module> spring-boot:run -Dspring-boot.run.profiles=primary \
 | `creed-mock-buddy` | 5173 / 4000 | — | HTTP / HTTPS (borrows `creed-gateway` cert), **Node/Fastify**; YAML mock server, standalone |
 | `creed-backstage` | 3003 / 7007 | — | **Backstage**: Software Catalog (`catalog/**/catalog-info.yaml`) + Swagger UI; one `catalog/<module>/` per functional area; multi-file OpenAPI → Redocly bundle `dist/openapi.yaml` (committed, `$text`), `yarn openapi:build [module]` |
 | `.support/httpd` (docker) | 6666 / 16666 / 9443 | `/mod_cluster_manager` | Apache + mod_proxy_cluster: MCMP over **mTLS** / browser status page (loopback, no client cert; 666x is browser-blocked) / HTTPS traffic; `creed-simple-metrics` registers here |
-| `creed-framework/creed-tracker` | — | — | library (auto-config): user journey — `sid` cookie (SameSite=Lax) issued at `creed.tracker.start-paths`, on the request thread's MDC only; Logbook `TrackingSink` stamps `sid=` on inbound lines, `direction=inbound\|outbound` on all (loggers `creed.tracker.http.*`); WARNs response headers over Tomcat's 8KB; response header / cookie blacklist (`creed.tracker.response-blacklist`); used by veracode |
+| `creed-framework/creed-tracker` | — | — | library (auto-config): user journey — `sid` cookie (SameSite=Lax) issued at `creed.tracker.start-paths`, on the request thread's MDC only; Logbook `TrackingSink` stamps `sid=` on inbound lines, `direction=inbound\|outbound` on all (loggers `creed.tracker.http.*`); WARNs response headers over Tomcat's 8KB; a new journey's sid = the Splunk RUM session id (`_splunk_rum_sid` cookie) when present, else random; response header / cookie blacklist (`creed.tracker.response-blacklist`); used by veracode |
 | `creed-common-metrics` | — | — | library: `application-actuator.yml` + OTel helpers; generic request/response envelope + `@CommandMapping` (controller → validator → command, AOP auto-config) |
 
 Resource servers and gateways run `primary` / `secondary` (local two-instance) or `cloud`

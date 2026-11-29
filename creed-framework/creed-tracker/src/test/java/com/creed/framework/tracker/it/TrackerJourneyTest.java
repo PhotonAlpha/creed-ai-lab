@@ -66,7 +66,7 @@ class TrackerJourneyTest {
         String inboundJourney = "sid=" + sid + " direction=inbound peer=";
         String outboundEcho = "direction=outbound peer=localhost ";
         assertThat(output.getOut())
-                .contains("sid=" + sid + " journey started at POST /api/connection")
+                .containsPattern("sid=" + sid + " journey started at POST /api/connection \\(previous sid=-, from=random\\)")
                 // the inbound request and response of /api/journey (Logbook flips origin= on a response: direction= does not) ...
                 .containsPattern(inboundJourney + "\\S+ headerBytes=\\d+ headerCount=\\d+ cookies=1 origin=remote type=request .*uri=http://localhost:" + port + "/api/journey")
                 .containsPattern(inboundJourney + "\\S+ headerBytes=\\d+ headerCount=\\d+ cookies=0 origin=local type=response .*status=200")
@@ -118,5 +118,19 @@ class TrackerJourneyTest {
                 .containsPattern("WARN .*sid=" + sid + " GET /api/big-header response headers ~\\d+ bytes exceed 8192 bytes"
                         + " .*instead of status 200; largest headers: X-Big=10")
                 ;
+    }
+
+    @Test
+    void underSplunkRumTheJourneyIsTheRumSession(CapturedOutput output) throws Exception {
+        String rumId = "4f2a9c3e8b1d4e6fa0c2b7d9e1f3a5c7";
+        String rum = com.creed.framework.tracker.TrackerFilterTest.rumCookie(rumId, System.currentTimeMillis() + 600_000);
+
+        // a real Tomcat parses the SDK's %-encoded JSON cookie value (RFC 6265 processor)
+        HttpResponse<String> response = http.send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/connection"))
+                .header("Cookie", "_splunk_rum_sid=" + rum)
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+
+        assertThat(response.headers().firstValue("Set-Cookie").orElseThrow()).startsWith("sid=" + rumId + ";");
+        assertThat(output.getOut()).contains("sid=" + rumId + " journey started at POST /api/connection (previous sid=-, from=rum)");
     }
 }

@@ -1,5 +1,6 @@
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
+import { readFileSync } from 'node:fs';
 
 /**
  * The UI always calls a same-origin `/api/...`, and this proxy decides who answers:
@@ -25,12 +26,18 @@ import react from '@vitejs/plugin-react';
  */
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VITE_');
+  // RUM's app.version (src/rum.ts). Read here, not imported in src: package.json is outside the app
+  // project's `include`, and importing it would put the whole file (dependency list too) in the bundle.
+  const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
   // Same prefix src/api/ccrg.ts calls; escaped for the rewrite below.
   const ccrgBase = (env.VITE_CCRG_API_BASE || '/api/ccrg').replace(/\/+$/, '');
   const ccrgBasePattern = new RegExp('^' + ccrgBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 
   return {
     plugins: [react()],
+    define: {
+      __APP_VERSION__: JSON.stringify(version),
+    },
     server: {
       port: 5173,
       proxy: {

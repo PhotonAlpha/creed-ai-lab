@@ -30,6 +30,12 @@ time; check the proxy target first. A shell-exported value wins over `.env`, and
 
 ## Current state
 
+- **Splunk RUM (2026-11-29)**: `src/rum.ts`, `@splunk/otel-web` 3.2.0, off unless `VITE_SPLUNK_RUM_TOKEN` + realm/beacon
+  are set at build time (README §10). Lazy chunk; query strings stripped; `traceparent` on `/api`. Verified in Chrome
+  against a local beacon stub with the mock + the real veracode backend: spans carry `app` / `environment` /
+  `app.version` / `splunk.rumSessionId`, the backend trace continues the browser's trace id, and the Jira
+  connection test started a creed-tracker journey whose `sid` was the RUM session id (`from=rum`).
+
 Complete and verified in a browser against the real backend.
 
 - **Migration sync risk (`/migration-risk`, 2026-10-25)** — page and menu entry, backend
@@ -353,6 +359,10 @@ Other constraints:
   Keep both sides in step when the contract changes.
 
 ## Open items
+
+- **Splunk RUM was never sent to a real realm** — no token here. First real run: set `VITE_SPLUNK_RUM_TOKEN` /
+  `VITE_SPLUNK_RUM_REALM` in `.env.local`, build, and check the app appears in RUM with its sessions; with a CSP ever
+  added to `creed-gateway-proxy`, `connect-src` needs the realm's `rum-ingest` host.
 
 - **CCRG pages (`/ccrg/*`, 2026-11-07) are verified only against a throwaway stub.** They were migrated
   from `ccrg-tool-ui` (Vue) and typecheck/build clean; rendering was checked in headless Chrome against a

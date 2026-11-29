@@ -11,6 +11,7 @@ import { ProConfigProvider, enUSIntl, zhCNIntl } from '@ant-design/pro-component
 import { I18nProvider, useI18n } from './locales';
 import { LayoutSettingsProvider, useLayoutSettings } from './layoutSettings';
 import { App } from './App';
+import { startRum } from './rum';
 import './index.css';
 
 /**
@@ -55,6 +56,10 @@ function Root() {
     </ConfigProvider>
   );
 }
+
+// Before the first render, so the pages' first API calls are already traced. A no-op (no chunk loaded)
+// unless VITE_SPLUNK_RUM_* is set; it never throws.
+await startRum();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

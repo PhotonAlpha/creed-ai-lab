@@ -945,3 +945,40 @@ into the query string is turned off. The drawer's labels follow the language tog
   This is a plain `BrowserRouter` SPA with no RSC mode and no server actions, so the path is not
   reachable, and there is no fixed 7.x yet. Do **not** downgrade: 7.11.0 and earlier carry 14
   advisories that 7.18.0 fixed.
+- **`@splunk/otel-web` 3.2.0** (Splunk RUM, `src/rum.ts`) is loaded with a dynamic `import()` only when RUM is
+  configured, so it is its own ~140 KB (gzip) chunk that a build without RUM never fetches (not even preloaded).
+
+## 10. Splunk RUM (real user monitoring)
+
+`src/rum.ts` starts the Splunk RUM browser SDK (Splunk Observability Cloud): page loads, route changes, Web Vitals,
+every fetch / XHR and JS errors of real browsers, as OpenTelemetry spans. **Off unless configured**: without a token
+and a realm (or beacon), nothing is loaded.
+
+The values are **build-time** (Vite inlines `import.meta.env`): set them before `npm run dev` / `npm run build`, in
+`.env.local` (git-ignored) or the shell — never in the committed `.env`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VITE_SPLUNK_RUM_TOKEN` | — | RUM access token. Ingest-only and publicly visible by design (it ships in the bundle): **never** an API / org token |
+| `VITE_SPLUNK_RUM_REALM` | — | Observability realm (`us0`, `eu0`, `jp0`…) |
+| `VITE_SPLUNK_RUM_BEACON` | — | Explicit beacon URL instead of the realm's (a collector); an `http://` one is allowed |
+| `VITE_SPLUNK_RUM_APP` | `creed-env-matrix-design` | `app` in Splunk |
+| `VITE_SPLUNK_RUM_ENV` | the Vite mode | `environment` in Splunk |
+| `VITE_SPLUNK_RUM_DEBUG` | — | `true` = the SDK's debug log in the console |
+
+`app.version` is `package.json`'s version (`__APP_VERSION__`, defined in `vite.config.ts`).
+
+- **Started before the first render** (`await startRum()` in `main.tsx`), so the pages' first API calls are traced;
+  a failure only logs a warning — monitoring never takes the app down.
+- **Query strings and fragments are stripped** from `http.url` / `http.target` / `location.href` before export: a
+  filter value or an id in a URL is the user's data, not a metric.
+- **Front end ↔ back end**: the SDK adds `traceparent` to same-origin `/api` calls, so the backend's trace continues
+  the browser's — one trace id from the click to the database.
+- **`sid` = the RUM session**: the SDK keeps its session in the cookie `_splunk_rum_sid` (`path=/`, readable by JS,
+  sent with every same-origin call). When a journey starts (e.g. the Veracode page's Jira connection test),
+  `creed-tracker` takes that session's id as the new `sid`, so `sid=<id>` in the server logs finds the same user's
+  session in Splunk RUM (`splunk.rumSessionId`). Without the cookie it falls back to a random id. Keep the SDK's
+  default `persistence: 'cookie'` — with `'localStorage'` the server never sees it.
+- No CSP is set by `creed-gateway-proxy` today; if one is added, `connect-src` must allow
+  `https://rum-ingest.<realm>.observability.splunkcloud.com`.
+- Session Replay is a separate package (`@splunk/otel-web-session-recorder`) and is **not** included.

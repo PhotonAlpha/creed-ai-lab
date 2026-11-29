@@ -1,4 +1,9 @@
 node_modules/
+
+# Vite's local overrides - where VITE_SPLUNK_RUM_TOKEN goes (src/rum.ts)
+.env.local
+.env.*.local
+!.env.server.local
 dist/
 .DS_Store
 

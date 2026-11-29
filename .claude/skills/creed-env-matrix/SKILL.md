@@ -327,6 +327,10 @@ code. The value is read with `loadEnv` because a Vite config file runs *before* 
 `process.env.VITE_API_TARGET` is always `undefined` there; a shell-exported value still wins.
 
 **Dependency constraints — do not "upgrade" past these without re-checking:**
+- **`@splunk/otel-web` 3.2.0** (Splunk RUM, `src/rum.ts`, README §10): dynamic `import()` only when
+  `VITE_SPLUNK_RUM_TOKEN` + realm/beacon are set at build time, started by a top-level `await` in `main.tsx` before
+  the first render. Keep `persistence: 'cookie'` (the default): creed-tracker reads `_splunk_rum_sid` to make the sid
+  the RUM session id. An `http://` beacon needs `allowInsecureBeacon` (set automatically for an explicit one).
 - **`@antv/g6` 5.1.1**, added for the topology page — see that section for why not `@ant-design/graphs`.
 - **antd 5, not 6.** pro-components 2.8.10 declares `antd: ^4.24.15 || ^5.11.2`; the antd-6-compatible Pro (`3.1.14-5`) is a pre-release.
 - **`@ant-design/v5-patch-for-react-19` is required** and imported first in `main.tsx` — antd 5 targets React 16–18.

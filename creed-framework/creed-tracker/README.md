@@ -52,6 +52,7 @@ logging:
 | `enabled` | `true` | 总开关 |
 | `start-paths` | 空 | Ant 风格路径，**不含** servlet context-path。命中的请求会开始一段新旅程，即生成一个新的 sid |
 | `cookie.name` | `sid` | |
+| `rum-cookie` | `_splunk_rum_sid` | Splunk RUM 浏览器 SDK 的会话 cookie。开始新旅程时 sid 取它的会话 ID，取不到则仍用随机 UUID（见下文「sid 取自 Splunk RUM」）。留空 = 不读 |
 | `cookie.same-site` | `Lax` | 同站请求和顶层导航会带上，跨站的子请求不会带 |
 | `cookie.path` | `/` | |
 | `cookie.http-only` | `true` | 页面 JS 读不到这个 cookie，所以 sid 另外通过响应头告诉页面 |
@@ -67,8 +68,9 @@ logging:
 ```
 请求 ──► ServerHttpObservationFilter (HIGHEST+1, traceId)
      ──► TrackerFilter (HIGHEST+3)
-           · 命中 start-paths → 新 UUID → Set-Cookie: sid=…; SameSite=Lax; HttpOnly
-             并打 INFO "sid=… journey started at POST /… (previous sid=…)"
+           · 命中 start-paths → 新 sid：有效的 Splunk RUM 会话 ID，否则新 UUID
+             → Set-Cookie: sid=…; SameSite=Lax; HttpOnly
+             并打 INFO "sid=… journey started at POST /… (previous sid=…, from=rum|random)"
            · 否则读取请求里的 sid cookie（必须匹配 [A-Za-z0-9_-]{8,64}，不匹配就忽略，防止日志注入）
            · 写 X-Session-Id 头，sid 放进 MDC
      ──► … Logbook 过滤器 (LOWEST) → 控制器（入站请求/响应行带 sid）
@@ -76,6 +78,11 @@ logging:
      ◄── finally：估算响应头大小，超限打 WARN；恢复之前的 MDC
 ```
 
+- **sid 取自 Splunk RUM**（2026-11-29 起）：页面接入了 Splunk RUM（`@splunk/otel-web`）时，开始旅程的请求会带上 SDK 写的 cookie `_splunk_rum_sid`（JS 写入，非 HttpOnly，`path=/`，同源请求都会带）。它的值是 `encodeURIComponent(JSON.stringify({expiresAt, id, startTime, …}))`，`id` 是 32 位十六进制的会话 ID。tracker 用这个 `id` 作为新的 sid，这样日志里的 `sid=` 就是 Splunk RUM 的会话 ID（span 上的 `splunk.rumSessionId`），一个值能同时查到用户在浏览器里的会话和服务端的请求。
+  - 以下情况都退回随机 UUID：没有这个 cookie、URL 解码或格式不对、`id` 不满足 sid 的格式（它也是客户端发来的文本）、已过期（`expiresAt` < 现在；SDK 会在下一次活动时换新会话）。
+  - 只在**开始旅程**时读 RUM cookie。之后的请求照旧读 `sid` cookie，所以旅程中途 RUM 会话轮换（空闲 15 分钟、或达到最长时长）时，旅程不变，直到下一次命中 start-paths。
+  - 前提是 SDK 用默认的 `persistence: 'cookie'`；改成 `'localStorage'` 时服务端看不到。
+  - 日志末尾的 `from=rum|random` 说明 sid 的来源。
 - **异步分派**：过滤器在 ASYNC 分派上同样运行，所以 SSE 等异步完成的响应日志也带 sid。异步分派不会开始新旅程。
 - **只在请求线程上**：sid 只放在处理请求的那个线程的 MDC 里，不跨线程传递（2026-11-22 起，去掉了原来的 `SidThreadLocalAccessor`）。业务代码切到虚拟线程或线程池后没有 sid 是预期行为，这部分日志按 traceId 查。
 - **替换 Sink**：`TrackerAutoConfiguration` 声明在 `LogbookAutoConfiguration` 之前加载，它注册的 `TrackingSink` 会先于 Logbook 的 `@ConditionalOnMissingBean(Sink)` 生效，Logbook 自带的 `DefaultSink` 因此不再创建。应用自己定义了 `Sink` bean 时，以应用的为准。

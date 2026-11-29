@@ -25,6 +25,13 @@ public class TrackerProperties {
 
     private Cookie cookie = new Cookie();
 
+    /**
+     * The Splunk RUM browser SDK's session cookie: at a start path the new sid is that session's id, so the logs and
+     * Splunk RUM share one id; no such cookie (no RUM on the page, an expired session) = a random UUID as before.
+     * Blank = never read it.
+     */
+    private String rumCookie = "_splunk_rum_sid";
+
     /** Response header naming the request's sid (the cookie is HttpOnly, so the page cannot read it); blank = none. */
     private String responseHeader = "X-Session-Id";
 

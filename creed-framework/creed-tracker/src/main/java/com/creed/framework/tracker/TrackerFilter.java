@@ -23,7 +23,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * Starts a journey at a start path (a new {@code sid} cookie, SameSite=Lax) and puts the request's sid on the MDC for
+ * Starts a journey at a start path (a new {@code sid} cookie, SameSite=Lax - its value the Splunk RUM session id
+ * when the request carries the RUM SDK's cookie ({@link RumSession}), a random UUID otherwise) and puts the request's sid on the MDC for
  * everything logged while it runs - Logbook's inbound filter included, which runs inside this one
  * ({@code LOWEST_PRECEDENCE}).
  *
@@ -66,10 +67,12 @@ public class TrackerFilter extends OncePerRequestFilter {
         String sid = incomingSid(request);
         if (!isAsyncDispatch(request) && isStart(request)) {
             String previous = sid;
-            sid = UUID.randomUUID().toString();
+            // the Splunk RUM session id when the page runs the RUM SDK, so sid= in the logs finds the RUM session
+            String rum = RumSession.sessionId(request, properties.getRumCookie(), SID, System.currentTimeMillis());
+            sid = rum != null ? rum : UUID.randomUUID().toString();
             response.addHeader(HttpHeaders.SET_COOKIE, cookie(sid, request).toString());
-            INBOUND.info("sid={} journey started at {} {} (previous sid={})", sid, request.getMethod(),
-                    request.getRequestURI(), previous == null ? TrackerContext.NONE : previous);
+            INBOUND.info("sid={} journey started at {} {} (previous sid={}, from={})", sid, request.getMethod(),
+                    request.getRequestURI(), previous == null ? TrackerContext.NONE : previous, rum != null ? "rum" : "random");
         }
         if (sid != null && StringUtils.hasText(properties.getResponseHeader()) && !isAsyncDispatch(request)) {
             response.setHeader(properties.getResponseHeader(), sid);

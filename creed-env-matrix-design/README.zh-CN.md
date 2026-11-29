@@ -800,3 +800,34 @@ JSON Pointer 的解析与解引用、覆盖五个版本全部子 schema 位置�
 - **`react-router-dom` 7.18.1** 在 `npm audit` 中仍会命中 `GHSA-qwww-vcr4-c8h2`（RSC 模式 CSRF）。本项目
   是纯 `BrowserRouter` SPA，未使用 RSC 模式和 server actions，该路径不可达，且 7.x 尚无修复版本。**请勿降级**：
   7.11.0 及更早版本存在 14 个已在 7.18.0 修复的公告。
+- **`@splunk/otel-web` 3.2.0**（Splunk RUM，`src/rum.ts`）只在配置了 RUM 时通过动态 `import()` 加载，因此是单独的
+  约 140 KB（gzip）分包，未配置 RUM 的构建永远不会下载它（也不会预加载）。
+
+## 10. Splunk RUM（真实用户监控）
+
+`src/rum.ts` 启动 Splunk RUM 浏览器 SDK（Splunk Observability Cloud）：以 OpenTelemetry span 的形式采集真实浏览器的
+页面加载、路由切换、Web Vitals、每个 fetch / XHR 请求和 JS 错误。**未配置时关闭**：没有 token 和 realm（或 beacon）时什么都不加载。
+
+这些值在**构建时**生效（Vite 会内联 `import.meta.env`）：在 `npm run dev` / `npm run build` 之前设置，写在 `.env.local`
+（已被 git 忽略）或 shell 环境变量里，**不要**写进提交的 `.env`。
+
+| 变量 | 默认值 | 含义 |
+|---|---|---|
+| `VITE_SPLUNK_RUM_TOKEN` | — | RUM access token。按设计只能上报、对外可见（会打进前端包）：**绝不能**填 API / org token |
+| `VITE_SPLUNK_RUM_REALM` | — | Observability realm（`us0`、`eu0`、`jp0`…） |
+| `VITE_SPLUNK_RUM_BEACON` | — | 显式指定上报地址，替代 realm 推导出的地址（例如 collector）；允许 `http://` |
+| `VITE_SPLUNK_RUM_APP` | `creed-env-matrix-design` | Splunk 中的 `app` |
+| `VITE_SPLUNK_RUM_ENV` | Vite mode | Splunk 中的 `environment` |
+| `VITE_SPLUNK_RUM_DEBUG` | — | `true` = 在控制台输出 SDK 调试日志 |
+
+`app.version` 取 `package.json` 的版本号（`__APP_VERSION__`，在 `vite.config.ts` 中定义）。
+
+- **在首次渲染之前启动**（`main.tsx` 中 `await startRum()`），页面的第一批 API 调用也会被追踪；启动失败只打一条警告，监控不会拖垮应用。
+- **上报前去掉 query string 和 fragment**（`http.url` / `http.target` / `location.href`）：URL 里的过滤值或 ID 是用户数据，不是指标。
+- **前后端串联**：SDK 会给同源的 `/api` 请求加 `traceparent`，后端的 trace 接续浏览器的 trace —— 从点击到数据库是同一个 trace ID。
+- **`sid` = RUM 会话**：SDK 把会话存在 cookie `_splunk_rum_sid` 中（`path=/`，JS 可读，同源请求都会带上）。开始旅程时
+  （例如 Veracode 页面的 Jira 连接测试），`creed-tracker` 用该会话的 ID 作为新的 `sid`，服务端日志里的 `sid=<id>` 就能在
+  Splunk RUM 中找到同一个用户的会话（`splunk.rumSessionId`）。没有这个 cookie 时退回随机 ID。请保持 SDK 默认的
+  `persistence: 'cookie'` —— 改成 `'localStorage'` 时服务端看不到它。
+- `creed-gateway-proxy` 目前没有设置 CSP；以后如果加上，`connect-src` 必须允许 `https://rum-ingest.<realm>.observability.splunkcloud.com`。
+- 会话回放（Session Replay）是单独的包（`@splunk/otel-web-session-recorder`），**未**包含。
