@@ -198,6 +198,12 @@ creed:
       validate-after-inactivity: 2s
       max-idle-time: 30s
       eviction-interval: 5s
+      # resilience4j circuit breaker on every camel-http component (CircuitBreakerExecHandler): one breaker per
+      # component x cluster, named <component>-<service-id> (http-catalog-resource, catalog-bulk-catalog-resource),
+      # tuned under resilience4j.circuitbreaker below. A named component may set its own
+      # creed.camel.http-components.<name>.circuit-breaker.enabled; unset = this value.
+      circuit-breaker:
+        enabled: ${CREED_CAMEL_HTTP_CIRCUIT_BREAKER_ENABLED:true}
     # Per-endpoint pools: one more camel-http component per name (own pool, evictor, metrics
     # camelHttpPool-<name>), used as <to uri="<name>:https://<service-id>/..."/> - the protocol is
     # required (<name>://... is refused: camel-http would send it as plain HTTP). Unset keys inherit
@@ -358,6 +364,34 @@ creed:
   rootPath: ".support/scripts/pki" # relative to the repo root — the process working dir must be the repo root (-Dspring-boot.run.workingDirectory="$PWD" / IDE working dir)
 
 
+# Circuit breakers of the camel-http components (CircuitBreakerExecHandler). configs.default applies to every
+# <component>-<service-id> breaker; resilience4j.circuitbreaker.instances.<that name> overrides one (created at
+# start-up, so it is listed by /actuator/circuitbreakers before its first call). Failure = exception or 5xx (4xx is the
+# caller's); duration = until response headers. Open -> CallNotPermittedException before anything is sent.
+# Meters: resilience4j_circuitbreaker_* tagged name=<breaker> (CircuitBreakerMetricsConfiguration).
+# No bulkhead yet: when one comes it is per cluster, under resilience4j.bulkhead.instances.<name> (the jar is here via
+# resilience4j-micrometer, its registry empty).
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: ${CREED_CAMEL_CB_WINDOW:50}
+        # no verdict before this many calls in the window: a quiet cluster's first two failures are not 100 %
+        minimum-number-of-calls: ${CREED_CAMEL_CB_MIN_CALLS:20}
+        failure-rate-threshold: ${CREED_CAMEL_CB_FAILURE_RATE:50}
+        wait-duration-in-open-state: ${CREED_CAMEL_CB_OPEN_WAIT:30s}
+        permitted-number-of-calls-in-half-open-state: ${CREED_CAMEL_CB_HALF_OPEN_CALLS:5}
+        # HALF_OPEN on a timer, not on the next call: a cluster nobody calls still recovers
+        automatic-transition-from-open-to-half-open-enabled: true
+        # /actuator/circuitbreakerevents keeps the last N state changes / errors per breaker
+        event-consumer-buffer-size: 100
+        # resilience4j's health indicator targets Boot 3's package and does not load on Boot 4; an open breaker
+        # must not take the node out of the balancer anyway
+        register-health-indicator: false
+#    instances:
+#      catalog-bulk-catalog-resource:
+#        failure-rate-threshold: 30
 
 otel:
   logs:

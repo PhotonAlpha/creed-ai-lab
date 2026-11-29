@@ -20,6 +20,14 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Current state
 
+- 2026-11-29: **Circuit breaker on every camel-http component** — `CircuitBreakerExecHandler` before RETRY, one
+  resilience4j breaker per component x cluster (`<component>-<service-id>`, e.g. `http-catalog-resource`), failure =
+  exception or 5xx, open = `CallNotPermittedException` before anything is sent (route answers 500 like any connection
+  failure). `creed.camel.http[-components.<name>].circuit-breaker.enabled` (default on), tuning under
+  `resilience4j.circuitbreaker.configs.default` / `instances.<name>`. Meters `resilience4j_circuitbreaker_*{name=…}`
+  bound by our own `CircuitBreakerMetricsConfiguration`. Verified on a running node (catalog down, health check toggled
+  off): OPEN after 20 failures, 6 rejected, all meters in `/actuator/prometheus`. No bulkhead yet (per cluster, later).
+  Design: `docs/camel-http-circuit-breaker.md`.
 - 2026-11-15: **Pool metric names by rule + batch load-balanced RestClients** — `PoolMetricNames` names every
   pool (`<base>` for a default pool, `<base>-<name>` for a batch-declared one); the three base names are unchanged,
   so dashboards are too. `creed.partner.rest-clients.<name>` registers `<name>Pool` + `<name>RestClient`
@@ -154,6 +162,13 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Landmines
 
+- **resilience4j-spring-boot3 2.3.0 binds no meters on Boot 4**: its `CircuitBreakerMetricsAutoConfiguration` orders
+  itself after Boot 3's `MetricsAutoConfiguration` (moved in Boot 4), sorts first and its
+  `@ConditionalOnBean(MeterRegistry)` fails silently. `CircuitBreakerMetricsConfiguration` binds
+  `TaggedCircuitBreakerMetrics` itself; `CircuitBreakerMetricsTest` pins both facts. A bulkhead needs the same.
+- **The breaker never sees "No alive instances"**: the route planner throws it from `InternalHttpClient.doExecute`
+  before the exec chain. A whole cluster down per the health check is a 0 ms failure the breaker does not count — by
+  design (docs §4); to trip a breaker locally, `PUT /simple/admin/lb/health-check?enabled=false` first.
 - **`PoolingHttpClientConnectionManagerAuditExecHandler` never sees a pool lease timeout**:
   `addExecInterceptorLast` puts it just before `MAIN_TRANSPORT`, after `ConnectExec` has already leased the
   connection, so `ConnectionRequestTimeoutException` is thrown before it runs and its elapsed time excludes
@@ -233,6 +248,9 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Open items
 
+- **An open breaker answers 500, not 503** (2026-11-29): `fetch-*` routes have no `doCatch`, so `CallNotPermittedException`
+  surfaces like a connection failure. A context-level `onException` → 503 + `Retry-After` needs checking against the
+  multicast routes that reuse `direct:fetch-*`. Bulkhead (only for some clusters) is not built: docs §7.
 - **LB health check hands out partial lists** (2026-11-14, `docs/lb-health-check-partial-list.md`): default
   `update-results-list: true` + `.withCaching()` in `PartnerLoadBalancerConfiguration.healthCheckedSupplier` → `get()`
   misses healthy instances (cache: up to 35 s), and payment's sticky filter falls back off a healthy pinned instance.

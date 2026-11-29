@@ -11,7 +11,7 @@ narrative content belongs in a skill or a `HANDOFF.md` (§6).
 
 Java **21** source/target, built with **JDK 25** · Spring Boot **4.1.1** (Spring Framework 7,
 Jakarta EE 11, Tomcat 11) · Spring Cloud **2025.1.3** · **Jackson 3** (`tools.jackson.*`; annotations stay
-`com.fasterxml.jackson.annotation`) · Camel 4.23.0 (simple-metrics only) · Logbook 4.2.0 (simple-metrics; veracode's Jira client; lb-health's probes, Splunk style) · resilience4j 2.3.0 (lb-health; Spring Cloud BOM, via `spring-cloud-starter-circuitbreaker-resilience4j`)
+`com.fasterxml.jackson.annotation`) · Camel 4.23.0 (simple-metrics only) · Logbook 4.2.0 (simple-metrics; veracode's Jira client; lb-health's probes, Splunk style) · resilience4j 2.3.0 (lb-health via `spring-cloud-starter-circuitbreaker-resilience4j`; simple-metrics' camel-http circuit breaker via `resilience4j-spring-boot3`; Spring Cloud BOM)
 · JasperReports 6.21.3 (jasper-report only) · JXLS 3.0.0 (veracode report templates)
 · RefactoringMiner 3.1.6 + JGit 6.10 + JDT 3.39 + Thymeleaf (migration-risk only; 3.1.x is Java 23 bytecode → run on JDK 25) · httpclient5 5.6.4 (Boot-managed) · json-schema-validator 3.0.9 (env-matrix; the Jackson 3 line)
 · Maven 3.9.16, local repo **`/Users/ethan/Desktop/workspace/repos`**
@@ -55,7 +55,7 @@ mvn -pl <module> spring-boot:run -Dspring-boot.run.profiles=primary \
 | `creed-gateway` | 8080 | — | HTTPS, **reactive** |
 | `creed-gateway-partner` | 8095 | — | HTTPS, **servlet** |
 | `creed-gateway-proxy` | 8088 / 8089 | — | HTTP, **reactive**, standalone; Env Matrix front door: built frontend from `static/`, **owns the Splunk broker** (moved from the Node BFF; secrets at startup or `ENC(…)` in yml, never plain text), `/api/**` → env-matrix; profile `tunnel` = proxy onto `ssh -R` ports; actuator on loopback 8089 |
-| `creed-simple-metrics` | 8096 | `/simple` (+ `/camel/*`) | HTTPS, Camel; **pull-mode** metrics; httpd forwards `/simple/*`; Camel tutorial (8 APIs, `docs/camel-tutorial/`, Swagger UI `/simple/swagger-ui.html`) |
+| `creed-simple-metrics` | 8096 | `/simple` (+ `/camel/*`) | HTTPS, Camel; **pull-mode** metrics; httpd forwards `/simple/*`; resilience4j circuit breaker per camel-http component × cluster; Camel tutorial (8 APIs, `docs/camel-tutorial/`, Swagger UI `/simple/swagger-ui.html`) |
 | `creed-report` | 9100 | `/report` | HTTP, standalone (outside the mesh) |
 | `creed-jasper-report` | 9110 | `/jasper-report` | HTTP, standalone; **JasperReports jrxml** twin of creed-report's approval-status PDF (+ xlsx/csv/html) |
 | `creed-resource-catalog` | 18081 / 18082 | `/api/catalog` | primary / secondary |
@@ -148,6 +148,10 @@ that silently isn't auto-configured.
   omits a `boolean` field is a 400). Every module sets `spring.jackson.use-jackson2-defaults: true`; a new
   module must too. `JsonNode.asText()`/`findValuesAsText` → `asString()`/`findValuesAsString`.
 - **Spring Framework 7 `HttpHeaders` is not a `Map`**: `containsKey` → `containsHeader`.
+- **resilience4j-spring-boot3 2.3.0 binds no Micrometer meters on Boot 4** — its metrics auto-configuration orders
+  after Boot 3's `MetricsAutoConfiguration` (moved), sorts first, and `@ConditionalOnBean(MeterRegistry)` fails silently.
+  Bind `TaggedCircuitBreakerMetrics` (/ `TaggedBulkheadMetrics`) as a `MeterBinder` bean yourself (simple-metrics'
+  `CircuitBreakerMetricsConfiguration`). Its health indicator is Boot 3-only too.
 - **Tomcat 11**: anything versioned to the servlet container must follow (mod_cluster →
   `mod_cluster-container-tomcat-11.0`).
 - **Stale classes hide a broken upgrade**: maven-compiler skips modules whose sources did not change,

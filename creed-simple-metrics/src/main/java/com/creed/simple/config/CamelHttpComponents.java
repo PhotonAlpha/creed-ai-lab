@@ -5,6 +5,7 @@ import com.creed.simple.lb.HttpPoolProperties;
 import com.creed.simple.lb.LoadBalancerRoutePlanner;
 import com.creed.simple.lb.PoolMetricNames;
 import com.creed.simple.lb.RestClientSuppliers;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.binder.MeterBinder;
 import io.micrometer.observation.ObservationRegistry;
@@ -35,8 +36,8 @@ import java.util.regex.Pattern;
 /**
  * The one factory every camel-http component of this module is built by - the default {@code http} / {@code https}
  * and each named one under {@code creed.camel.http-components.<name>} - so they all carry the same route planner,
- * keep-alive strategy and exec chain (Logbook outermost, observation inside RETRY, lbAudit innermost) and differ
- * only in their pool and timeouts.
+ * keep-alive strategy and exec chain (Logbook outermost, circuit breaker right outside RETRY, observation inside RETRY,
+ * lbAudit innermost) and differ only in their pool, timeouts and whether the breaker is on.
  *
  * <p>Each component owns its whole pool stack ({@link PooledHttpComponent}): the pool, its idle / expired sweep and
  * its gauges. One Spring bean per component, one lifecycle - Camel's.
@@ -61,9 +62,36 @@ public final class CamelHttpComponents {
     private CamelHttpComponents() {
     }
 
-    /** The collaborators every component shares; built by {@link NamedHttpComponentRegistrar}. */
+    /**
+     * The collaborators every component shares; built by {@link NamedHttpComponentRegistrar}.
+     *
+     * @param circuitBreakers where {@link CircuitBreakerExecHandler} takes its breakers; {@code null} = no breaker on
+     *                        this component ({@code circuit-breaker.enabled: false})
+     */
     public record Shared(LoadBalancerRoutePlanner routePlanner, ObservationRegistry observationRegistry,
-                         Logbook logbook, int poolStatsEvery, Duration poolStatsSlowThreshold) {
+                         Logbook logbook, int poolStatsEvery, Duration poolStatsSlowThreshold,
+                         CircuitBreakerRegistry circuitBreakers) {
+
+        /** Without a circuit breaker. */
+        public Shared(LoadBalancerRoutePlanner routePlanner, ObservationRegistry observationRegistry,
+                      Logbook logbook, int poolStatsEvery, Duration poolStatsSlowThreshold) {
+            this(routePlanner, observationRegistry, logbook, poolStatsEvery, poolStatsSlowThreshold, null);
+        }
+
+        public Shared withCircuitBreakers(CircuitBreakerRegistry registry) {
+            return new Shared(routePlanner, observationRegistry, logbook, poolStatsEvery, poolStatsSlowThreshold, registry);
+        }
+    }
+
+    /**
+     * {@code <prefix>.circuit-breaker.enabled} of one component: {@code creed.camel.http-components.<name>.*} for a
+     * named one, falling back to {@code creed.camel.http.circuit-breaker.enabled} (default {@code true}).
+     */
+    public static boolean circuitBreakerEnabled(Environment environment, String name) {
+        Binder binder = Binder.get(environment);
+        boolean byDefault = binder.bind(DEFAULTS + ".circuit-breaker.enabled", Boolean.class).orElse(true);
+        return name == null ? byDefault
+                : binder.bind(NAMED + "." + name + ".circuit-breaker.enabled", Boolean.class).orElse(byDefault);
     }
 
     /**
@@ -75,7 +103,7 @@ public final class CamelHttpComponents {
     public static PooledHttpComponent create(PoolingHttpClientConnectionManager pool, HttpPoolProperties props,
                                              Shared shared) {
         return configure(new PooledHttpComponent(null, pool, props, PoolMetricNames.of(PoolMetricNames.CAMEL_HTTP)),
-                pool, props, shared);
+                DEFAULT_NAME, pool, props, shared);
     }
 
     /**
@@ -87,16 +115,18 @@ public final class CamelHttpComponents {
     public static PooledHttpComponent createNamed(String name, PoolingHttpClientConnectionManager pool,
                                                   HttpPoolProperties props, Shared shared) {
         return configure(new PooledHttpComponent(name, pool, props, PoolMetricNames.of(PoolMetricNames.CAMEL_HTTP, name)),
-                pool, props, shared);
+                name, pool, props, shared);
     }
 
-    private static PooledHttpComponent configure(PooledHttpComponent component, PoolingHttpClientConnectionManager pool,
-                                                 HttpPoolProperties props, Shared shared) {
+    private static PooledHttpComponent configure(PooledHttpComponent component, String name,
+                                                 PoolingHttpClientConnectionManager pool, HttpPoolProperties props,
+                                                 Shared shared) {
         // component-level, so HttpEndpoint marks it connectionManagerShared and only the component's doStop()
         // closes it - an endpoint stopping (route removed, toD cache eviction) leaves it open for the others
         component.setClientConnectionManager(pool);
         // HttpEndpoint applies the configurer after its own builder setup, so the planner is not overridden
-        component.setHttpClientConfigurer(builder -> builder
+        component.setHttpClientConfigurer(builder -> {
+            builder
                 .setRoutePlanner(shared.routePlanner())
                 // HttpClient's stock strategy: header-less Tomcat responses get RequestConfig's 3-minute
                 // keep-alive, so idle connections are bounded by the pool evictor's max-idle-time
@@ -127,7 +157,14 @@ public final class CamelHttpComponents {
                 // innermost (inside retry): logs the instance the route planner picked, per attempt,
                 // plus route/total occupancy of THIS component's pool (sampled: creed.audit.pool-stats.*)
                 .addExecInterceptorLast("lbAudit", new PoolingHttpClientConnectionManagerAuditExecHandler(
-                        pool, shared.poolStatsEvery(), shared.poolStatsSlowThreshold())));
+                        pool, shared.poolStatsEvery(), shared.poolStatsSlowThreshold()));
+            if (shared.circuitBreakers() != null) {
+                // per component x cluster, right OUTSIDE RETRY: one operation, retries included, is one call to the
+                // breaker; an open breaker rejects before anything is sent (Logbook, outermost, still sees it)
+                builder.addExecInterceptorBefore(ChainElement.RETRY.name(), "circuitBreaker",
+                        new CircuitBreakerExecHandler(shared.circuitBreakers(), name));
+            }
+        });
         component.setConnectionRequestTimeout(props.connectionRequestTimeout().toMillis());
         component.setResponseTimeout(props.responseTimeout().toMillis());
         return component;

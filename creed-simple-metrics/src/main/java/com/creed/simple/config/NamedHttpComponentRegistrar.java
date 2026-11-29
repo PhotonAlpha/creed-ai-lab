@@ -4,6 +4,7 @@ import com.creed.simple.config.CamelHttpComponents.PooledHttpComponent;
 import com.creed.simple.lb.HttpPoolProperties;
 import com.creed.simple.lb.LoadBalancerRoutePlanner;
 import com.creed.simple.lb.RestClientSuppliers;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.observation.ObservationRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
@@ -76,8 +77,9 @@ public class NamedHttpComponentRegistrar
     private void register(BeanDefinitionRegistry registry, String name, boolean named, HttpPoolProperties props) {
         requireFree(registry, name);
         // definitions only: the pool is built when Spring creates the bean
-        log.info("Registering camel-http component '{}' (max-total {}, max-per-route {}, response-timeout {})",
-                name, props.maxTotal(), props.maxPerRoute(), props.responseTimeout());
+        log.info("Registering camel-http component '{}' (max-total {}, max-per-route {}, response-timeout {}, circuit-breaker {})",
+                name, props.maxTotal(), props.maxPerRoute(), props.responseTimeout(),
+                CamelHttpComponents.circuitBreakerEnabled(environment, named ? name : null) ? "on" : "off");
         registry.registerBeanDefinition(name, BeanDefinitionBuilder
                 .genericBeanDefinition(PooledHttpComponent.class, () -> create(name, named, props))
                 .getBeanDefinition());
@@ -87,9 +89,13 @@ public class NamedHttpComponentRegistrar
         PoolingHttpClientConnectionManager pool = RestClientSuppliers.connectionManagerFrom(
                 RestClientSuppliers.resolveClientBundleOrNull(beanFactory.getBean(SslBundles.class),
                         environment.getProperty(CLIENT_BUNDLE, CLIENT_BUNDLE_DEFAULT)), props);
+        CamelHttpComponents.Shared shared = shared();
+        if (CamelHttpComponents.circuitBreakerEnabled(environment, named ? name : null)) {
+            shared = shared.withCircuitBreakers(beanFactory.getBean(CircuitBreakerRegistry.class));
+        }
         return named
-                ? CamelHttpComponents.createNamed(name, pool, props, shared())
-                : CamelHttpComponents.create(pool, props, shared());
+                ? CamelHttpComponents.createNamed(name, pool, props, shared)
+                : CamelHttpComponents.create(pool, props, shared);
     }
 
     private CamelHttpComponents.Shared shared() {

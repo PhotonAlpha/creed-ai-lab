@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.ssl.NoSuchSslBundleException;
 import org.springframework.boot.ssl.SslBundles;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import org.springframework.cloud.client.discovery.DiscoveryClient;
 import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 import org.zalando.logbook.Logbook;
@@ -39,7 +40,8 @@ class NamedHttpComponentRegistrarTest {
             .withBean(LoadBalancerRoutePlanner.class,
                     () -> new LoadBalancerRoutePlanner(mock(LoadBalancerClient.class), mock(DiscoveryClient.class)))
             .withBean(ObservationRegistry.class, () -> ObservationRegistry.NOOP)
-            .withBean(Logbook.class, Logbook::create);
+            .withBean(Logbook.class, Logbook::create)
+            .withBean(CircuitBreakerRegistry.class, CircuitBreakerRegistry::ofDefaults);
 
     private final ApplicationContextRunner withNamed = runner.withPropertyValues(
             "creed.camel.http.max-total=40",

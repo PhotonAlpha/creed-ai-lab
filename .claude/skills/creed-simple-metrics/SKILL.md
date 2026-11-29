@@ -65,6 +65,23 @@ Endpoint URI is `<name>:https://<service-id>/...`: TLS is `uri.startsWith("https
 plain HTTP — a named `PooledHttpComponent` refuses it. The `name:https://` form is source behaviour, not documented:
 `CamelHttpComponentsTest` locks it. Comparison: `docs/camel-http-per-endpoint-pools.md`.
 
+## Circuit breaker on camel-http (`CircuitBreakerExecHandler`, 2026-11-29)
+
+One resilience4j breaker per **component x cluster**, `<component>-<service-id>` (`http-catalog-resource`,
+`catalog-bulk-catalog-resource`), from the `CircuitBreakerRegistry` (resilience4j-spring-boot3), added by
+`CamelHttpComponents.configure` with `addExecInterceptorBefore(RETRY)`: per OPERATION, retries included (hc5 retries a
+503 once — measured 8 server hits for 4 calls, 4 breaker failures). Failure = exception or 5xx (recorded as
+`DownstreamServerErrorException`, never thrown); 4xx = success. Open = `CallNotPermittedException` before anything is
+sent, no Logbook line, no `http.client.request`. Switch: `creed.camel.http.circuit-breaker.enabled`, per component
+`creed.camel.http-components.<name>.circuit-breaker.enabled`; a disabled component has no handler at all.
+- **Meters are ours** (`CircuitBreakerMetricsConfiguration` → `TaggedCircuitBreakerMetrics`): resilience4j 2.3.0's
+  metrics auto-config binds nothing on Boot 4 (orders after a Boot 3 class name, sorts first, `@ConditionalOnBean`
+  fails). `CircuitBreakerMetricsTest` pins it. Only the `name` tag — `instances.*` breakers are created without extra tags
+  and Prometheus rejects one meter name with two tag sets.
+- **"No alive instances" bypasses it**: thrown by the route planner before the exec chain; deliberate (docs §4).
+- Bulkhead: not built; when it comes it is per cluster only, same handler, `Bulkhead(CircuitBreaker(call))`, released on
+  entity close. Doc: `docs/camel-http-circuit-breaker.md`.
+
 ## Pool metric names and batch-declared pools
 
 Every pool's `httpclient` tag comes from `lb/PoolMetricNames` — never a string at the call site: a family's
