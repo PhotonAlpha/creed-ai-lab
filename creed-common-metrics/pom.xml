@@ -69,5 +69,17 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- ActuatorMetricsLoggerResilience4jTest: the meters exactly as resilience4j-micrometer registers them. Main code
+             only reads the MeterRegistry by name prefix - no resilience4j dependency. Versions: Spring Cloud BOM. -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-circuitbreaker</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-micrometer</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 </project>

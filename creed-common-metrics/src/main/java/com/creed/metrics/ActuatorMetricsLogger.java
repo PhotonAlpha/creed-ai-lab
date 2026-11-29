@@ -1,11 +1,18 @@
 package com.creed.metrics;
 
-import io.micrometer.core.instrument.*;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.FunctionCounter;
+import io.micrometer.core.instrument.FunctionTimer;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.LongTaskTimer;
+import io.micrometer.core.instrument.Measurement;
+import io.micrometer.core.instrument.Meter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.TimeGauge;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.distribution.CountAtBucket;
 import io.micrometer.core.instrument.distribution.HistogramSnapshot;
 import io.micrometer.core.instrument.distribution.HistogramSupport;
-import jakarta.annotation.Resource;
 import org.apache.commons.lang3.tuple.Pair;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -19,7 +26,13 @@ import org.springframework.util.StopWatch;
 import org.springframework.util.StringUtils;
 
 import java.text.DecimalFormat;
-import java.util.*;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
@@ -35,19 +48,6 @@ import static com.creed.metrics.config.ThreadPoolConfig.TASK_EXECUTOR;
  */
 @Service
 public class ActuatorMetricsLogger {
-    @Lazy
-    @Resource
-    ActuatorMetricsLogger self;
-
-    @Async(TASK_EXECUTOR)
-    public void initTaskExecutor() {
-        try {
-            TimeUnit.SECONDS.sleep(1);
-        } catch (InterruptedException e) {
-            throw new RuntimeException(e);
-        }
-        log.info("Initializing task executor successful");
-    }
 
     /**
      * 指标日志使用固定的具名 logger("METRICS"),与类名/包名解耦。
@@ -55,27 +55,18 @@ public class ActuatorMetricsLogger {
      */
     private static final Logger log = LoggerFactory.getLogger("METRICS");
 
-    public static final DecimalFormat DF = new DecimalFormat("0");
-    public static final DecimalFormat DF_00 = new DecimalFormat("0.00");
-    public static final DecimalFormat DF_0 = new DecimalFormat("0.0");
+    // DecimalFormat is not thread-safe: private, and only used from the scheduled logMetrics() thread
+    private static final DecimalFormat DF = new DecimalFormat("0");
+    private static final DecimalFormat DF_00 = new DecimalFormat("0.00");
+    private static final DecimalFormat DF_0 = new DecimalFormat("0.0");
+    /** Seconds of a call that takes milliseconds: {@link #DF_00} would print most of them as 0.00. */
+    private static final DecimalFormat DF_000 = new DecimalFormat("0.000");
 
-    private static final List<String> JVM_USAGE_METRIC_NAMES = List.of(
-            "jvm.memory.used",
-            "jvm.memory.committed",
-            "jvm.memory.max",
-            "jvm.memory.usage.after.gc"
-    );
-    private static final List<String> CPU_METRIC_NAMES = List.of(
-            "process.cpu.usage",
-            "system.cpu.usage",
-            "system.load.average.1m"
-    );
-    private static final List<String> JVM_THREADS_METRIC_NAMES = List.of(
-            "jvm.threads.daemon",
-            "jvm.threads.live",
-            "jvm.threads.peak",
-            "jvm.threads.states"
-    );
+    /** Tag carrying the request path on {@code http.server.requests*}. */
+    private static final String URI_TAG = "uri";
+    /** Suffix of a histogram's bucket lines. */
+    private static final String BUCKET_SUFFIX = "_bucket";
+
     private static final List<String> EXECUTOR_METRIC_NAMES = List.of(
             "executor.active",
             "executor.queued",
@@ -93,24 +84,12 @@ public class ActuatorMetricsLogger {
      */
     private static final String HTTPCLIENT_POOL_PREFIX = "httpcomponents.httpclient.pool";
 
-    private static final List<String> TOMCAT_METRIC_NAMES = List.of(
-            "tomcat.cache.access",
-            "tomcat.cache.hit",
-            "tomcat.connections.config.max",
-            "tomcat.connections.current",
-            "tomcat.connections.keepalive.current",
-            "tomcat.global.error",
-            "tomcat.global.received",
-            "tomcat.global.request",
-            "tomcat.global.request.max",
-            "tomcat.global.sent",
-            "tomcat.servlet.error",
-            "tomcat.servlet.request",
-            "tomcat.servlet.request.max",
-            "tomcat.threads.busy",
-            "tomcat.threads.config.max",
-            "tomcat.threads.current"
-    );
+    /**
+     * Every resilience4j meter (resilience4j-micrometer's {@code Tagged*Metrics}): circuit breakers today, bulkheads /
+     * retries / rate limiters when a module adds them - no list to keep in sync, and no resilience4j dependency here.
+     */
+    private static final String RESILIENCE4J_PREFIX = "resilience4j.";
+
 
     /**
      * Fixed SLO latency boundaries (seconds) emitted as http_server_requests_seconds_bucket {@code le=} lines.
@@ -128,12 +107,31 @@ public class ActuatorMetricsLogger {
     private final MeterRegistry meterRegistry;
     private final String application;
     private final MetricsEndpoint metricsEndpoint;
+    /**
+     * This bean through its proxy, so {@link #initTaskExecutor()} really runs {@code @Async}; a plain {@code this}
+     * call would bypass the proxy. {@code @Lazy}: a resolution proxy, so the bean does not need itself to be built.
+     */
+    private final ActuatorMetricsLogger self;
 
     public ActuatorMetricsLogger(MeterRegistry meterRegistry,
-                                 @Value("${spring.application.name:unknown}") String application) {
+                                 @Value("${spring.application.name:unknown}") String application,
+                                 @Lazy ActuatorMetricsLogger self) {
         this.meterRegistry = meterRegistry;
         this.application = application;
-        metricsEndpoint = new MetricsEndpoint(meterRegistry);
+        this.metricsEndpoint = new MetricsEndpoint(meterRegistry);
+        this.self = self;
+    }
+
+    @Async(TASK_EXECUTOR)
+    public void initTaskExecutor() {
+        try {
+            TimeUnit.SECONDS.sleep(1);
+        } catch (InterruptedException e) {
+            // restore the flag for the executor and stop: the pool is shutting this thread down
+            Thread.currentThread().interrupt();
+            return;
+        }
+        log.info("Initializing task executor successful");
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -196,17 +194,23 @@ public class ActuatorMetricsLogger {
 
     /** Log one flat Splunk sample line. */
     private void emit(String metricName, String extraLabels, String value) {
-        log.info("{}", format(metricName, extraLabels, value));
+        if (log.isInfoEnabled()) {
+            log.info("{}", format(metricName, extraLabels, value));
+        }
     }
 
     /** Line marking that no meters were registered for {@code metricName} this cycle. */
     private void emitNoMeters(String metricName) {
-        log.info("{}{} application={} note=no_meters_registered", LINE_PREFIX, prometheusName(metricName), application);
+        if (log.isInfoEnabled()) {
+            log.info("{}{} application={} note=no_meters_registered", LINE_PREFIX, prometheusName(metricName), application);
+        }
     }
 
     public MetricsEndpoint.MetricNamesDescriptor listKeys() {
         MetricsEndpoint.MetricNamesDescriptor metricNamesDescriptor = metricsEndpoint.listNames();
-        log.info("Metrics names: {}", metricNamesDescriptor.getNames());
+        if (log.isInfoEnabled()) {
+            log.info("Metrics names: {}", metricNamesDescriptor.getNames());
+        }
         return metricNamesDescriptor;
     }
 
@@ -240,7 +244,7 @@ public class ActuatorMetricsLogger {
      */
     private void loggingHttpCount(String metricPrefix, Collection<? extends HistogramSupport> meters) {
         for (HistogramSupport meter : meters) {
-            if (!isReportableUri(meter.getId().getTag("uri"))) {
+            if (!isReportableUri(meter.getId().getTag(URI_TAG))) {
                 continue;
             }
             emit(metricPrefix + "_count", tagLabels(meter.getId()), DF.format(meter.takeSnapshot().count()));
@@ -267,11 +271,11 @@ public class ActuatorMetricsLogger {
      */
     private void loggingSlowestHttpHistograms(String metricPrefix, Collection<? extends HistogramSupport> meters) {
         if (meters.isEmpty()) {
-            emitNoMeters(metricPrefix + "_bucket");
+            emitNoMeters(metricPrefix + BUCKET_SUFFIX);
             return;
         }
         meters.stream()
-                .filter(meter -> isReportableUri(meter.getId().getTag("uri")))
+                .filter(meter -> isReportableUri(meter.getId().getTag(URI_TAG)))
                 .map(meter -> Pair.of(tagLabels(meter.getId()), meter.takeSnapshot()))
                 .sorted(Comparator.comparingDouble(
                         (Pair<String, HistogramSnapshot> pair) -> pair.getRight().max(TimeUnit.SECONDS)).reversed())
@@ -287,17 +291,17 @@ public class ActuatorMetricsLogger {
      */
     private void loggingHttpHistograms(String metricPrefix, Collection<? extends HistogramSupport> meters) {
         if (meters.isEmpty()) {
-            emitNoMeters(metricPrefix + "_bucket");
+            emitNoMeters(metricPrefix + BUCKET_SUFFIX);
             return;
         }
         meters.stream()
-                .filter(meter -> isReportableUri(meter.getId().getTag("uri")))
+                .filter(meter -> isReportableUri(meter.getId().getTag(URI_TAG)))
                 .forEach(meter -> loggingHttpSnapshot(metricPrefix, tagLabels(meter.getId()), meter.takeSnapshot()));
     }
 
     private void loggingHttpSnapshot(String metricPrefix, String labels, HistogramSnapshot snapshot) {
         for (double le : HTTP_SLO_SECONDS) {
-            emit(metricPrefix + "_bucket", addLabel(labels, "le", DF_00.format(le)),
+            emit(metricPrefix + BUCKET_SUFFIX, addLabel(labels, "le", DF_00.format(le)),
                     DF.format(cumulativeCountAt(snapshot, le)));
         }
         // _count is emitted for every API by loggingHttpCount; only the top-N bucket/sum/max detail lives here.
@@ -327,9 +331,8 @@ public class ActuatorMetricsLogger {
         if (!StringUtils.hasText(uri) || "UNKNOWN".equals(uri) || "/**".equals(uri)) {
             return false;
         }
-        return
-//                !uri.startsWith("/actuator") &&
-                !"/error".equals(uri)
+        // /actuator stays reportable on purpose: probes and scrapes are traffic too
+        return !"/error".equals(uri)
                 && !uri.startsWith("/swagger")
                 && !uri.startsWith("/v3/api-docs")
                 && !uri.startsWith("/webjars")
@@ -437,12 +440,78 @@ public class ActuatorMetricsLogger {
     }
 
     /**
+     * resilience4j_* — circuit breaker (and any other resilience4j) meters, one line per series, named as Prometheus
+     * shows them so a Splunk search and a Grafana query use the same name:
+     * <ul>
+     *   <li>Timer {@code resilience4j.circuitbreaker.calls} ({@code kind=successful|failed|ignored}) →
+     *       {@code _seconds_count} / {@code _seconds_sum} / {@code _seconds_max};</li>
+     *   <li>Counter {@code resilience4j.circuitbreaker.not.permitted.calls} → {@code _total} (calls rejected while
+     *       OPEN - the one figure no HTTP metric has, since a rejected call is never sent);</li>
+     *   <li>Gauges ({@code failure.rate} / {@code slow.call.rate} in %, {@code -1} until {@code minimum-number-of-calls};
+     *       {@code buffered.calls}, {@code slow.calls}) → as is;</li>
+     *   <li>{@code resilience4j.circuitbreaker.state} is one 0/1 gauge per state - only the current one (value 1) is
+     *       logged, so each breaker costs one state line: {@code state=open value=1}.</li>
+     * </ul>
+     * A breaker is created on its first call, so a quiet one has no lines yet.
+     */
+    public void loggingResilience4jMetrics() {
+        if (!log.isInfoEnabled()) {
+            return;
+        }
+        Map<String, String> lines = new TreeMap<>();
+        for (Meter meter : meterRegistry.getMeters()) {
+            Meter.Id id = meter.getId();
+            if (!id.getName().startsWith(RESILIENCE4J_PREFIX) || isInactiveState(meter)) {
+                continue;
+            }
+            String name = prometheusName(id.getName());
+            String labels = tagLabels(id);
+            switch (meter) {
+                case Timer timer -> {
+                    put(lines, name + "_seconds_count", labels, DF.format(timer.count()));
+                    put(lines, name + "_seconds_sum", labels, DF_000.format(timer.totalTime(TimeUnit.SECONDS)));
+                    put(lines, name + "_seconds_max", labels, DF_000.format(timer.max(TimeUnit.SECONDS)));
+                }
+                case FunctionTimer timer -> {
+                    put(lines, name + "_seconds_count", labels, DF.format(timer.count()));
+                    put(lines, name + "_seconds_sum", labels, DF_000.format(timer.totalTime(TimeUnit.SECONDS)));
+                }
+                case Counter counter -> put(lines, name + "_total", labels, DF.format(counter.count()));
+                case FunctionCounter counter -> put(lines, name + "_total", labels, DF.format(counter.count()));
+                case Gauge gauge -> put(lines, name, labels, DF_0.format(gauge.value()));
+                default -> put(lines, name, labels, DF_0.format(firstMeasurement(meter)));
+            }
+        }
+        if (lines.isEmpty()) {
+            emitNoMeters("resilience4j");
+            return;
+        }
+        lines.values().forEach(line -> log.info("{}", line));
+    }
+
+    /**
+     * {@code resilience4j.circuitbreaker.state} is one gauge per possible state, 1 for the current one: the 0s say
+     * nothing, so they are skipped before formatting.
+     */
+    private static boolean isInactiveState(Meter meter) {
+        return meter instanceof Gauge gauge && meter.getId().getName().endsWith(".state") && gauge.value() == 0d;
+    }
+
+    /** One line, keyed by name + labels so the output order is stable across cycles. */
+    private void put(Map<String, String> lines, String name, String labels, String value) {
+        lines.put(name + " " + labels, format(name, labels, value));
+    }
+
+    /**
      * Single-pass registry scan shared by {@link #loggingThreadPoolMetrics()} and
      * {@link #loggingHttpClientPoolMetrics()}: every meter matching {@code filter} is rendered as one flat Splunk
      * sample line. Lines are keyed by {@code name + labels} in a {@link TreeMap} so output ordering is stable across
      * cycles. An {@link #emitNoMeters} line is logged when nothing matches.
      */
     private void loggingMeters(String noMetersName, Predicate<Meter> filter, DecimalFormat decimalFormat) {
+        if (!log.isInfoEnabled()) {
+            return;
+        }
         Map<String, String> lines = new TreeMap<>();
         for (Meter meter : meterRegistry.getMeters()) {
             if (!filter.test(meter)) {
@@ -492,9 +561,12 @@ public class ActuatorMetricsLogger {
         loggingTomcatRequestMetrics();
         loggingThreadPoolMetrics();
         loggingHttpClientPoolMetrics();
+        loggingResilience4jMetrics();
         self.initTaskExecutor();
         stopWatch.stop();
-        log.info(stopWatch.prettyPrint(TimeUnit.MILLISECONDS));
+        if (log.isInfoEnabled()) {
+            log.info(stopWatch.prettyPrint(TimeUnit.MILLISECONDS));
+        }
     }
 
     protected BiFunction<String, List<String>, Double> metricsExtractor() {

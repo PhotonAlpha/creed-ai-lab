@@ -25,7 +25,12 @@ Nothing to run. It is a dependency:
   attributes (`service.name`, `service.namespace`, `deployment.environment`,
   `service.instance.id = ${spring.application.name}:${server.port}`).
 - **`ActuatorMetricsLogger`** — scheduled `@Async` job that reads the `MetricsEndpoint` and logs
-  metric snapshots.
+  metric snapshots. Since 2026-11-29 also **every `resilience4j.*` meter** (`loggingResilience4jMetrics`): found by name
+  prefix, so no resilience4j dependency here and bulkheads / retries are covered when a module adds them; named as
+  Prometheus shows them (Timer → `_seconds_count/_sum/_max`, Counter → `_total`), and of the per-state 0/1
+  `…circuitbreaker.state` gauges only the current state is logged (`state=open value=1`). ~17 lines per breaker per
+  cycle (three `kind`s × three timer lines dominate); a module without resilience4j gets one `note=no_meters_registered`
+  line. Test: `ActuatorMetricsLoggerResilience4jTest` (real `TaggedCircuitBreakerMetrics`, test scope only).
 - **`config/ThreadPoolConfig`** — shared `ThreadPoolTaskExecutor` (bean `myTask`, 40/160/100,
   `CallerRunsPolicy`). How many Tomcat threads caller-run actually takes (one per request, never more)
   is measured in `docs/thread-pool-caller-runs.md`.
