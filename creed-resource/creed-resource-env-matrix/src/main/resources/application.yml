@@ -72,6 +72,11 @@ env-matrix:
     timeout-ms: 800
     mock-seed: 0
 
+  # JSON Schema page (/api/env-matrix/json-schema/validate): per-field size limit, in characters, for the
+  # schema and the JSON being validated. A development tool, but still an open endpoint.
+  json-schema:
+    max-chars: ${CREED_ENV_MATRIX_JSON_SCHEMA_MAX_CHARS:2000000}
+
   # Splunk session broker (/api/env-matrix/splunk/*): TOTP gate -> Splunk Web login -> cookie script.
   # See TotpProperties / SplunkProperties for every key.
   totp:

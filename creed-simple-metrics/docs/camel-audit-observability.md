@@ -53,7 +53,7 @@ Camel 没有 RestClient 那样的 `ClientHttpRequestInterceptor` 概念,候选�
 
 ## ObservationExecChainHandler(Micrometer hc5 instrumentation)
 
-`CamelConfig.httpComponent` 的 configurer 上(与 `PoolingHttpClientConnectionManagerMetricsBinder`
+`CamelHttpComponents.configure` 的 configurer 上(与 `PoolingHttpClientConnectionManagerMetricsBinder`
 同包 `io.micrometer.core.instrument.binder.httpcomponents.hc5`):
 
 ```java

@@ -1,34 +1,16 @@
 package com.creed.simple.config;
 
-import com.creed.simple.lb.HttpPoolProperties;
 import com.creed.simple.lb.LoadBalancerRoutePlanner;
-import com.creed.simple.lb.PoolMetricNames;
-import com.creed.simple.lb.RestClientSuppliers;
 import io.micrometer.context.ContextExecutorService;
 import io.micrometer.context.ContextSnapshotFactory;
-import io.micrometer.core.instrument.binder.MeterBinder;
-import com.creed.metrics.ConnectionPoolMetrics;
-import io.micrometer.observation.ObservationRegistry;
 import org.apache.camel.CamelContext;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.component.http.HttpComponent;
-import org.apache.hc.client5.http.impl.IdleConnectionEvictor;
-import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.ssl.NoSuchSslBundleException;
-import org.springframework.boot.ssl.SslBundle;
-import org.springframework.boot.ssl.SslBundles;
 import org.springframework.cloud.client.discovery.DiscoveryClient;
 import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.env.Environment;
-import org.zalando.logbook.Logbook;
 
-import java.time.Duration;
 import java.util.concurrent.ExecutorService;
 
 /**
@@ -38,20 +20,17 @@ import java.util.concurrent.ExecutorService;
  * service-id to an alive instance at connect time (see {@code fetch-catalog} / {@code fetch-order} in
  * {@code camel-context.xml}).
  *
- * <p>Camel resolves endpoint schemes against registry bean <em>names</em>, so the component bean is
- * registered under both {@code http} and {@code https}; without the {@code https} name Camel would fall
- * back to the component factory and silently create an unconfigured {@code HttpComponent} for https
- * endpoints.
+ * <p>The components themselves are registered by {@link NamedHttpComponentRegistrar}, the default one too.
+ * Camel resolves endpoint schemes against registry bean <em>names</em>, so the default is registered as
+ * {@code http} with the alias {@code https}; without the {@code https} name Camel would fall back to the
+ * component factory and silently create an unconfigured {@code HttpComponent} for https endpoints.
  *
- * <p>The shared connection pool carries the same mTLS material ({@code creed.partner.client-bundle})
- * as the {@code @LoadBalanced} RestClient, with the same degraded non-mTLS fallback when the bundle is
- * missing. The pool bean declares {@code destroyMethod=""}: {@code HttpComponent.doStop()} closes the
- * pool it was handed, so Camel owns the shutdown (endpoints mark it {@code connectionManagerShared} and
- * never close it themselves).
+ * <p>Each pool carries the same mTLS material ({@code creed.partner.client-bundle}) as the
+ * {@code @LoadBalanced} RestClient, with the same degraded non-mTLS fallback when the bundle is missing, and
+ * is owned by its component ({@link CamelHttpComponents.PooledHttpComponent}): Camel closes it, not Spring.
  *
- * <p>Pool sizing, connect/socket timeouts, TTL and idle eviction bind from {@code creed.camel.http.*} into
- * the same {@link HttpPoolProperties} the RestClient pools use; the lease/response timeouts are plain
- * {@code @Value}s on the component, and keep-alive is HttpClient's default strategy. The
+ * <p>Pool sizing, timeouts, TTL and idle eviction bind from {@code creed.camel.http.*} into the same
+ * {@code HttpPoolProperties} the RestClient pools use; keep-alive is HttpClient's default strategy. The
  * component's own {@code connectionTimeToLive} option is NOT that TTL: camel-http only applies it to a
  * pool it builds itself, and this one is handed in.
  *
@@ -67,8 +46,6 @@ import java.util.concurrent.ExecutorService;
 //@ConditionalOnClass({CamelContext.class, HttpComponent.class})
 //@ConditionalOnProperty(prefix = "creed.camel", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class CamelConfig {
-
-    private static final Logger log = LoggerFactory.getLogger(CamelConfig.class);
 
     /**
      * Replaces the camel-spring-boot auto-configured template so its async methods
@@ -97,80 +74,13 @@ public class CamelConfig {
         return new LoadBalancerRoutePlanner(loadBalancerClient, discoveryClient);
     }
 
-    /** mTLS pool for the camel-http components; closed by {@code HttpComponent.doStop()}, not Spring. */
-    @Bean(destroyMethod = "")
-    PoolingHttpClientConnectionManager camelHttpConnectionManager(
-            SslBundles sslBundles,
-            @Value("${creed.partner.client-bundle:creed-partner-server}") String bundleName,
-            Environment environment) {
-        return RestClientSuppliers.connectionManagerFrom(
-                resolveClientBundleOrNull(sslBundles, bundleName), camelHttpProps(environment));
-    }
-
     /**
-     * Idle/expired sweep for the camel-http pool. Camel closes the pool on context stop, before Spring
-     * destroys this bean; the sweep is a no-op on a closed pool, so that order is harmless.
-     */
-    @Bean(initMethod = "start", destroyMethod = "shutdown")
-    IdleConnectionEvictor camelHttpPoolEvictor(
-            @Qualifier("camelHttpConnectionManager") PoolingHttpClientConnectionManager camelHttpConnectionManager,
-            Environment environment) {
-        return RestClientSuppliers.evictorFor(camelHttpConnectionManager, camelHttpProps(environment));
-    }
-
-    @Bean
-    MeterBinder camelHttpPoolMetrics(
-            @Qualifier("camelHttpConnectionManager") PoolingHttpClientConnectionManager camelHttpConnectionManager) {
-        return new ConnectionPoolMetrics(camelHttpConnectionManager, PoolMetricNames.of(PoolMetricNames.CAMEL_HTTP));
-    }
-
-    /**
-     * One instance, two registry names: Camel resolves components by scheme against the bean
-     * name/alias, and {@code HttpComponent} itself is scheme-agnostic (each endpoint derives its
-     * security from the endpoint URI), so the same component serves {@code http://} and
-     * {@code https://} endpoints. Built by {@link CamelHttpComponents}, like every named component.
-     */
-    @Bean(name = {"http", "https"})
-    public HttpComponent httpComponent(
-            @Qualifier("camelHttpConnectionManager") PoolingHttpClientConnectionManager connectionManager,
-            LoadBalancerRoutePlanner routePlanner,
-            ObservationRegistry observationRegistry,
-            Logbook logbook,
-            Environment environment,
-            @Value("${creed.audit.pool-stats.every:100}") int poolStatsEvery,
-            @Value("${creed.audit.pool-stats.slow-threshold:1s}") Duration poolStatsSlowThreshold) {
-        return CamelHttpComponents.create(connectionManager, camelHttpProps(environment),
-                new CamelHttpComponents.Shared(routePlanner, observationRegistry, logbook, poolStatsEvery,
-                        poolStatsSlowThreshold));
-    }
-
-    /**
-     * Per-endpoint pools: one more camel-http component (own pool, evictor, metrics) per
-     * {@code creed.camel.http-components.<name>}, used as {@code <name>:https://<service-id>/...}.
-     * {@code static}: a registry post-processor must not drag this configuration in early.
+     * Every camel-http component: the default {@code http} / {@code https} and one per
+     * {@code creed.camel.http-components.<name>} (used as {@code <name>:https://<service-id>/...}), each owning its
+     * pool, idle sweep and gauges. {@code static}: a registry post-processor must not drag this configuration in early.
      */
     @Bean
     static NamedHttpComponentRegistrar namedHttpComponentRegistrar() {
         return new NamedHttpComponentRegistrar();
-    }
-
-    /** {@code creed.camel.http.*}, with {@link HttpPoolProperties}' defaults for anything unset. */
-    private static HttpPoolProperties camelHttpProps(Environment environment) {
-        return CamelHttpComponents.defaults(environment);
-    }
-
-    /**
-     * Same graceful lookup as {@code LoadBalancedRestClientConfiguration}: a missing bundle degrades to a
-     * non-mTLS pool (the service boots; downstream handshakes may fail at runtime) instead of failing the
-     * context.
-     */
-    private static SslBundle resolveClientBundleOrNull(SslBundles sslBundles, String bundleName) {
-        try {
-            return sslBundles.getBundle(bundleName);
-        } catch (NoSuchSslBundleException ex) {
-            log.warn("mTLS SSL bundle '{}' is not registered — building a NON-mTLS camel-http connection"
-                    + " manager; downstream HTTPS calls may fail the handshake at runtime.", bundleName);
-            return null;
-        }
     }
 }

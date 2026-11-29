@@ -40,8 +40,19 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   `server.tomcat.max-http-response-header-size` 16KB (env `CREED_SIMPLE_MAX_{REQUEST,RESPONSE}_HEADER_SIZE`),
   `HttpHeaderSizeCheck` warns when response < request + 2KB, `HttpHeaderSizeTest`, repro script
   `docs/scripts/header-size-repro.sh`, write-up `docs/http-header-size.md`.
+- 2026-11-27: **one wiring for every camel-http component** — the default `http` (alias `https`) is registered by
+  `NamedHttpComponentRegistrar` like the named ones; `CamelConfig`'s four `@Bean`s (`camelHttpConnectionManager`,
+  `camelHttpPoolEvictor`, `camelHttpPoolMetrics`, `httpComponent`) are gone, and the two copies no longer read
+  `creed.partner.client-bundle` / `creed.audit.pool-stats.*` differently. Each component is one bean,
+  `CamelHttpComponents.PooledHttpComponent`, which owns its pool (closed by `doStop()`), its `IdleConnectionEvictor`
+  (started in `doStart()`, so a component no route resolves has no sweep thread) and its gauges (it is the `MeterBinder`;
+  tags unchanged: `camelHttpPool`, `camelHttpPool-<name>`). No `<name>ConnectionManager` / `PoolEvictor` / `PoolMetrics`
+  beans any more. `CamelConfigHttpPoolTest` folded into `NamedHttpComponentRegistrarTest` (6). Verified live: both
+  gauges in Prometheus, pools closed on SIGTERM. Two pre-existing test errors untouched
+  (`RestClientSuppliersTest.connectionManagerWithBundleInstallsBundleTlsMaterial`,
+  `LoadBalancedRestClientConfigurationTest.clusterPoolUsesTheResolvedMtlsBundle`: the mocked `SslBundle` has no key → NPE).
 - 2026-11-11: **per-endpoint camel-http pools** — `creed.camel.http-components.<name>` registers a named component
-  (`NamedHttpComponentRegistrar`: `<name>`, `<name>ConnectionManager`, `<name>PoolEvictor`, `<name>PoolMetrics`), all
+  (`NamedHttpComponentRegistrar`; since 2026-11-27 one `PooledHttpComponent` bean per component, see below), all
   components built by one factory `CamelHttpComponents` (the default `http`/`https` too); routes opt in with
   `<name>:https://<service-id>/...` (`<name>://` is refused — camel-http would send it as plain HTTP). Unset keys inherit
   `creed.camel.http.*`. No route switched yet, none declared. `CamelHttpComponentsTest` (5) +
@@ -91,7 +102,7 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   (was scattered `@Value`s, same defaults). Verified live: three evictor threads; an idle
   `loadBalancedPool` connection closed between 30s and 36s. Write-up: `docs/connection-pool-tuning.md` §7.
 - **`POST /camel/api/reserve/http-component` vs `/reserve/rest-client`** (2026-10-14): one downstream
-  POST (catalog `/api/catalog/reserve`) through CamelConfig#httpComponent and through
+  POST (catalog `/api/catalog/reserve`) through the default camel-http component and through
   `clusterRestClient`, same envelope `{client, downstream, status, elapsedMs, body}`, both mapping a
   downstream 4xx through and 5xx to 502 (`ReserveComparisonProcessor`). Verified live against two
   catalog instances (200 / 409 / 400 / 404 identical; logs show `[LB-ROUTE]` vs `LB resolved ->`) and
@@ -149,7 +160,7 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   queueing. For lease waits, use the `pool.total.pending` gauge or the manager's DEBUG lease lines.
 - **`HttpClientBuilder.evictIdleConnections()` is a silent no-op on a shared pool** — `build()` only starts
   its evictor `if (!connManagerShared)`, and every client here is shared. Evictors are owned by
-  `ManagedHttpClientPool` / the `camelHttpPoolEvictor` bean instead.
+  `ManagedHttpClientPool` / each camel-http `PooledHttpComponent` (started with the component) instead.
 - **Keep-alive is per client, not per pool**: any new `HttpClients.custom()` on `clusterPool`'s manager
   must call `.setKeepAliveStrategy(clusterPool.keepAliveStrategy())` (as `artisanRestClient` and
   `cookieRelayRequestFactory` do), or its connections fall back to the 3-minute default. camel-http's

@@ -96,6 +96,7 @@ VITE_API_TARGET=http://localhost:3001 npm run dev
 | `npm run bff` | BFF（`:3002`，可用 `BFF_PORT` 修改）；会加载 `.env.server.local`，全部变量见 `.env.server.example` |
 | `npm run package:bff` | 把 `dist/` 和 BFF 复制到 `release/env-matrix-bff/`，只安装 `pg` —— 见 [DEPLOY.zh-CN.md](./DEPLOY.zh-CN.md) |
 | `npm run test:server` | 用 `node --test` 跑 Splunk 会话代理的测试（`server/**/*.test.js`） |
+| `npm run test:json-schema` | 用 `node --test` 跑 JSON Schema 工具的测试（`src/common/jsonSchema`、`src/pages/JsonSchema`） |
 | `npm run build` | 类型检查并产出 `dist/` |
 | `npm run typecheck` | 仅做类型检查 |
 
@@ -602,6 +603,77 @@ Camel XML 路由在所有路由文件中按 route id 逐步比较（from、to、
   （前端过滤，旧版为占位）、Confluence「查看」链接（`VITE_CCRG_CONFLUENCE_BASE`；旧 URL 是两个主机拼在一起）。
   只有设置 `VITE_CCRG_GUIDELINE_URL` 时才显示指南横幅。移除：批量导出中无法打开的 zip 上传对话框。
 
+### JSON Schema 工具（`/json-schema`）
+
+开发辅助工具，分三个标签页；除最后一步外都在浏览器中完成，**合法与否只由后端判定**
+（`POST /api/env-matrix/json-schema/validate`，networknt `json-schema-validator` 3.x）。
+
+| 标签页 | 输入 → 输出 | 使用的库 |
+|---|---|---|
+| OpenAPI → Schema 与样例 | `openapi.yaml`（YAML 或 JSON，打开文件或粘贴）→ 选择请求体、响应（按状态码与 content type）或组件 schema → 独立的 JSON Schema + 样例 JSON | `yaml`、自写转换（`openapi.ts`）、`openapi-sampler` |
+| JSON → Schema | JSON 样例 → 推断出的 2020-12 schema（可选：顶层数组 = 多份样例合并推断） | `genson-js` |
+| 校验 | schema + JSON → 合法，或错误表格（JSON Pointer、关键字、说明、schema 位置）；点击一行在编辑器中选中对应位置 | 后端 |
+
+两个生成标签页都有**目标版本**下拉框（draft-04 / 06 / 07、2019-09、2020-12；默认为生成结果的版本）。切换时按关键字转换，
+而不只是改 `$schema`：`definitions` ↔ `$defs`、布尔型 ↔ 数值型 `exclusiveMinimum`、元组 `items` ↔ `prefixItems`、
+`dependencies` ↔ `dependentRequired` / `dependentSchemas`、`id` ↔ `$id`、`const` ↔ `enum`，以及 `$ref` 旁边的关键字
+（draft-07 及以前被忽略，2019-09 起生效）。升级不丢信息；降级时去掉旧版本无法表达的关键字（`unevaluatedProperties`、
+draft-07 之前的 `if`/`then`/`else`、draft-06 之前的 `contains` / `propertyNames` 等），并在 schema 上方逐条列出及其位置。
+样例始终由生成的原始 schema 产生（与版本无关）。已用后端验证：示例文档的每个请求/响应体在五个版本下，对正确样例和错误样例的判定都相同。
+
+前两个标签页可把结果交给第三个（「用该 schema 校验样例」）。编辑器是 Monaco，打包在本地（不走 CDN），只随本页面加载；
+编辑内容刷新后仍在（sessionStorage）。
+
+**公共部分（JSON → Schema 标签页）。** 同一平台的报文共用外层结构（`serviceRequestHeader.requesterContext`、
+`serviceRequestBody.profile.customerInfo`），其余部分各不相同（`serviceRequestBody.data`）。生成器可以引用这部分，而不是在每个 schema 里重复。
+*公共部分*指字段全是普通值的对象（≥ 2 个字段）；打开「外层对象」后（base.json 方式总是打开），根下的直接子对象也算。来源：
+- **通用 JSON** —— 粘贴外层结构，有两种用法：
+  - *放进本 schema 的 `$defs`*：其中的公共部分成为生成 schema 的 `$defs` 条目。
+  - *放进单独的 base.json*：生成第二份文档 `base.json`（显示在 schema 下方），schema 变为
+    `{ "$schema", "$id": "https://schema.example.com/message.json", "allOf": [ { "$ref": "common/base.json#/$defs/Envelope" }, { "properties": <报文多出的部分>, "required": [...] } ] }`，
+    自身不带 `$defs`。**`$id` 和路径只是示例**，请改成生产环境中文件实际所在的位置；base.json 自己的 `$id` 是该路径相对于 schema `$id` 解析的结果。
+    不从后端读取，也不在后端存储。
+- **识别出的候选** —— 打开「顶层数组 = 多份样例」后，在 ≥ 2 份报文中同名且字段相似（Jaccard ≥ 0.6）的对象会列出供勾选。
+报文节点比公共部分多出字段时，生成 `allOf: [{$ref}, <多出的属性>]`（任意深度的多出字段都保留，数组元素里的也保留）；同名字段类型不同、或缺少公共部分要求的字段时，保留原样并给出警告（否则 `$ref` 会拒绝生成它的那份样例）。不同来源的同名公共部分使用不同的 `$defs` 名称（`CustomerInfo2`）。
+只从一份样例推断的公共部分，所有字段都是 `required`，需要人工调整。
+
+「用该 schema 校验这份 JSON」会把 base.json 一起发给后端（`POST /validate` 的 `resources: { <它的 $id>: <内容> }`），`$ref` 因而能够解析；
+校验标签页列出随之发送的文档，可选择不再发送。
+
+**字段规则（JSON → Schema 标签页）。** `required` 只检查字段是否存在，`"channelId": ""` 也能通过。「必填字符串不能为空」（默认打开）
+给每个必填字符串加 `minLength: 1`；「也不能只有空格」改用 `pattern: "\\S"`（拒绝 `"  "`）。**可选字段出现时允许为空。**
+字段是否必填无法从样例得知，因此「字段规则」表列出所有字段（路径、类型），带「必填 / 不能为空 / 可为 null」勾选框，初始值为推断结果；
+修改按路径保存（sessionStorage），编辑样例后仍然有效。「粘贴字段清单」接受从接口规范复制的行（`路径<Tab>Y`，也可用 `,` / `;`，
+`M`/`O`、`必填`/`可选`；路径写法 `a.b`、`list[].x`、`$.a.b`、`/a/b`）。规则同样作用于通用 JSON（在切出公共部分之前），
+因此约束也会出现在 `$defs` / base.json 中。识别出的候选不受影响（它们由多份样例合并而来）。
+
+**其他细节。** 样例中只有 `null` 的字段在字段表里可选择实际类型（仍可为 null）。识别出的候选从应用了字段规则的报文 schema 中切出，
+`$defs` 因而保留 `minLength`；节点的约束（`minLength`、`pattern`、`enum` 等）与公共部分不同时保留原样并给出警告。
+打开「顶层数组 = 多份样例」时，「校验」**逐份校验每条样例**（schema 描述的是一条报文），并以 `#1 ✓ #2 ✗ 3` 列出。
+目标版本不是 2020-12 时，**base.json 一起转换**，schema 的 `$ref` 随之改变（draft-07 及以下为 `#/definitions/…`）。
+`$id` / 路径有误时在输入框处提示；通用 JSON 与样例没有共同顶层字段时会说明。校验标签页的「引用的文档」面板列出随 schema 发送的文档，
+可编辑（IRI 与内容）、添加、移除。该标签页的开关与选择在刷新后保留。
+
+**通用代码**放在 `src/common/jsonSchema/`，所有生成器和校验都复用：版本列表与 `$schema` URI（也是 API 的 `defaultDialect` 类型）、
+JSON Pointer 的解析与解引用、覆盖五个版本全部子 schema 位置的统一遍历器，以及版本转换。纯 TypeScript ——
+`npm run test:json-schema` 用 node 直接运行它和页面的生成器测试。
+
+**OpenAPI schema 如何变成 JSON Schema**（`src/pages/JsonSchema/openapi.ts`）：
+- 请求/响应体的 schema 作为根，它引用到的每个 `components/schemas` 复制到 `$defs`（draft-04 为 `definitions`）下并改写引用。
+  引用保持为引用，因此递归模型也没问题。列出请求/响应体时会跟随指向 `requestBodies` / `responses` / path item 的引用。
+- **3.1** 的 schema 本身就是 JSON Schema 2020-12，原样复制；3.1 文档里仍使用 3.0 写法（布尔型 `exclusiveMinimum`、`nullable`）时给出提示。
+- **3.0** 的 schema 是 draft-04 的一种方言，因此会转换并标为 **draft-04**（不标 2020-12 —— 那会改变 `exclusiveMinimum: true` 的含义）：
+  `nullable` → 加上 `"null"` 类型（`enum` 中加 `null`），`example` → `examples`，去掉 `discriminator` / `xml` / `externalDocs` / `deprecated`，
+  去掉 OpenAPI 专有的 format（`int32`、`byte` 等）。Swagger 2.0 会给出提示并拒绝。
+- **方向**：请求中把 `readOnly` 属性从 `properties` **和** `required` 中去掉；响应中去掉 `writeOnly` 属性。这一步在前端做，而不是交给校验器：
+  校验器的 readOnly 模式只检查属性是否出现，不处理 `required`，而且 draft-07 之前不存在。组件 schema 可以按请求、响应或不区分转换。
+- 样例由生成的 schema 产生（优先 `example` / `default` / `enum`，其次类型默认值），跳过另一方向的属性；「样例只包含必填属性」即 `skipNonRequired`。
+
+**校验**（后端）：版本取自 `$schema`，没有时用页面上的「无 $schema 时的版本」（默认 2020-12）。「校验 format」默认开启 —— 从 2019-09 起
+`format` 默认只是注解，写错的日期也会通过。不是合法 JSON 时判为不合法，并给出行号和列号（重复的键也算）。schema 本身无法使用时 —— 不是 JSON、
+有**任何一处**无法解析的 `$ref`（事先整体检查，而不只检查实例走到的分支）、未知的 `$schema` —— 返回 422，显示在编辑器上方。
+指向其他文档的 `$ref` 一律不加载（既不走网络，也不读 classpath）。mock 返回 `501`：校验需要 Java 后端。
+
 ## 6. API
 
 基础路径 `/api/env-matrix`。过滤条件使用可重复的查询参数 —— `?tier=UAT&tier=SIT&scheme=https`
@@ -643,6 +715,7 @@ Camel XML 路由在所有路由文件中按 route id 逐步比较（from、to、
 | `PUT` | `/aes/records/{id}` | 更新；与其他记录身份冲突时返回 `409 duplicate_aes_record` |
 | `DELETE` | `/aes/records?ids=…` | 批量删除 → `204`；不存在的 id 忽略 |
 | `POST` | `/aes/records/decrypt` | `{items: [{id, iv}]}`（Secret Key 取自记录）→ 逐行返回 `{id, plainValue \| error, message}` |
+| `POST` | `/json-schema/validate` | `{schema, json, formatAssertions?, defaultDialect?}`（两者均为文本）→ `200 {valid, dialect, formatAssertions, errors[]}`；`422 invalid_schema`；`400` 过大 / 未知版本；mock：`501` |
 
 错误统一使用同一个结构：`{error, message, fields?, time}`。
 
@@ -719,6 +792,11 @@ Camel XML 路由在所有路由文件中按 route id 逐步比较（from、to、
 - **只引 `@antv/g6`，不用 `@ant-design/graphs`。** 后者为了省下一层薄封装会带进
   `styled-components@6` 和 `@antv/graphin`；本项目已经为 antd 5 打了一个 React 19 兼容补丁，不需要
   再添一个变量。G6 本身不声明任何 React peer 依赖。
+- **JSON Schema 页面：`yaml`、`openapi-sampler`、`genson-js`、`jsonc-parser`、`monaco-editor` + `@monaco-editor/react`。**
+  没有用 `@openapi-contrib/openapi-schema-to-json-schema`：它的运行时依赖包括 `yargs`、`@types/node` 和 `openapi-typescript`，
+  而 3.0 → draft-04 的规则只有几十行（`openapi.ts`）。Monaco 从 `monaco-editor/editor/editor.api` 加上 JSON / YAML 的注册模块导入
+  （不用主入口，它带上所有语言），并通过 `loader.config({ monaco })` 交给 React 封装 —— 封装默认从 CDN 加载编辑器。
+  页面用 `lazy()` 懒加载，约 2.8 MB 的编辑器分包不会出现在其他页面。
 - **`react-router-dom` 7.18.1** 在 `npm audit` 中仍会命中 `GHSA-qwww-vcr4-c8h2`（RSC 模式 CSRF）。本项目
   是纯 `BrowserRouter` SPA，未使用 RSC 模式和 server actions，该路径不可达，且 7.x 尚无修复版本。**请勿降级**：
   7.11.0 及更早版本存在 14 个已在 7.18.0 修复的公告。

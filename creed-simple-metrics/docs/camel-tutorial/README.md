@@ -129,7 +129,7 @@ httpexchange:<beanName>/<methodName>
 | Jackson 3（`JsonMapper`）| Jackson 2（`ObjectMapper`）| Boot 3.5 |
 | `http://` + `stripScheme(url)` | 保留 URL 原样的 scheme | 本模块只有 HTTPS 监听；`CamelConfig` 的 http 组件同时注册了 `http`/`https` 两个名字 |
 | ArtisanClient 的 RestClient 走 Boot 自动装配 | 复用模块的 mTLS 池 `clusterPool`，加 Logbook exec handler 和 ObservationRegistry | 被调用的 mock 就是本服务的 HTTPS 端口；出站审计与模块其他客户端保持一致 |
-| `config/LogbookHttpClientConfig` | 删除 | `CamelConfig.httpComponent` 已经挂了 Logbook，未知主机（如 localhost）由 `LoadBalancerRoutePlanner` 直连 |
+| `config/LogbookHttpClientConfig` | 删除 | `CamelHttpComponents.configure` 已经挂了 Logbook，未知主机（如 localhost）由 `LoadBalancerRoutePlanner` 直连 |
 | `ThreadPoolConfig` 的 `myTaskPool` | `tutorialTaskPool`（带 executor 指标和 TaskDecorator）| 与模块其他线程池同样的写法；不和 `aggregatePoolA` 抢线程 |
 | `MyMDCScopeDecorator`、`SpanTaskDecorator`、`camel-observation-starter` | 不迁 | 模块已有同名实现；camel-observation 是本模块**有意移除**的（见 `docs/camel-observation-baggage-loss.md`）|
 | `<camelContext useMDCLogging useBreadcrumb streamCache>` | 不改模块的 `<camelContext>` | 日志行首是 `[creed-simple-metrics,traceId,spanId] [线程]`，traceId 由 `TracingFilter` 按请求生成，再由 TaskDecorator 带进 `tutorial-pool-*`。实测一次 API-6 请求的所有日志共用同一个 traceId |

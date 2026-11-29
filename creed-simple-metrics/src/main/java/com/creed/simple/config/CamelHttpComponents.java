@@ -1,12 +1,18 @@
 package com.creed.simple.config;
 
+import com.creed.metrics.ConnectionPoolMetrics;
 import com.creed.simple.lb.HttpPoolProperties;
 import com.creed.simple.lb.LoadBalancerRoutePlanner;
+import com.creed.simple.lb.PoolMetricNames;
+import com.creed.simple.lb.RestClientSuppliers;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.binder.MeterBinder;
 import io.micrometer.observation.ObservationRegistry;
 import org.apache.camel.Endpoint;
 import org.apache.camel.component.http.HttpComponent;
 import org.apache.hc.client5.http.impl.ChainElement;
 import org.apache.hc.client5.http.impl.DefaultConnectionKeepAliveStrategy;
+import org.apache.hc.client5.http.impl.IdleConnectionEvictor;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.client5.http.observation.ObservingOptions;
 import org.apache.hc.client5.http.observation.impl.ObservationClassicExecInterceptor;
@@ -31,6 +37,9 @@ import java.util.regex.Pattern;
  * and each named one under {@code creed.camel.http-components.<name>} - so they all carry the same route planner,
  * keep-alive strategy and exec chain (Logbook outermost, observation inside RETRY, lbAudit innermost) and differ
  * only in their pool and timeouts.
+ *
+ * <p>Each component owns its whole pool stack ({@link PooledHttpComponent}): the pool, its idle / expired sweep and
+ * its gauges. One Spring bean per component, one lifecycle - Camel's.
  */
 public final class CamelHttpComponents {
 
@@ -38,6 +47,10 @@ public final class CamelHttpComponents {
     public static final String NAMED = "creed.camel.http-components";
     /** The default pool's keys, and the fallback of every named component. */
     public static final String DEFAULTS = "creed.camel.http";
+    /** The default component's bean name and Camel scheme ... */
+    public static final String DEFAULT_NAME = "http";
+    /** ... and its alias: one component serves {@code http://} and {@code https://} endpoints. */
+    public static final String DEFAULT_ALIAS = "https";
 
     /**
      * A component name is a URI scheme ({@code catalog-bulk:https://...}): letters, digits, {@code + - .}, starting
@@ -48,18 +61,21 @@ public final class CamelHttpComponents {
     private CamelHttpComponents() {
     }
 
-    /** Built per call: see {@code httpComponent} in {@link CamelConfig} for the default, the registrar for named ones. */
+    /** The collaborators every component shares; built by {@link NamedHttpComponentRegistrar}. */
     public record Shared(LoadBalancerRoutePlanner routePlanner, ObservationRegistry observationRegistry,
                          Logbook logbook, int poolStatsEvery, Duration poolStatsSlowThreshold) {
     }
 
     /**
-     * The default component ({@code http} / {@code https}): {@code https://<service-id>/...} as before.
+     * The default component ({@code http} / {@code https}): {@code https://<service-id>/...} as before. Its gauges keep
+     * the family's base tag ({@code camelHttpPool}): the dashboards filter on it.
      *
-     * @param pool closed by {@code HttpComponent.doStop()}; the pool bean declares {@code destroyMethod=""}
+     * @param pool owned from here on: closed by the component's {@code doStop()}
      */
-    public static HttpComponent create(PoolingHttpClientConnectionManager pool, HttpPoolProperties props, Shared shared) {
-        return configure(new HttpComponent(), pool, props, shared);
+    public static PooledHttpComponent create(PoolingHttpClientConnectionManager pool, HttpPoolProperties props,
+                                             Shared shared) {
+        return configure(new PooledHttpComponent(null, pool, props, PoolMetricNames.of(PoolMetricNames.CAMEL_HTTP)),
+                pool, props, shared);
     }
 
     /**
@@ -68,13 +84,14 @@ public final class CamelHttpComponents {
      * {@code catalog-bulk://catalog-resource/...} would silently go out as plain HTTP to an mTLS server - refused here
      * at endpoint creation instead.
      */
-    public static HttpComponent createNamed(String name, PoolingHttpClientConnectionManager pool,
-                                            HttpPoolProperties props, Shared shared) {
-        return configure(new ExplicitProtocolHttpComponent(name), pool, props, shared);
+    public static PooledHttpComponent createNamed(String name, PoolingHttpClientConnectionManager pool,
+                                                  HttpPoolProperties props, Shared shared) {
+        return configure(new PooledHttpComponent(name, pool, props, PoolMetricNames.of(PoolMetricNames.CAMEL_HTTP, name)),
+                pool, props, shared);
     }
 
-    private static HttpComponent configure(HttpComponent component, PoolingHttpClientConnectionManager pool,
-                                           HttpPoolProperties props, Shared shared) {
+    private static PooledHttpComponent configure(PooledHttpComponent component, PoolingHttpClientConnectionManager pool,
+                                                 HttpPoolProperties props, Shared shared) {
         // component-level, so HttpEndpoint marks it connectionManagerShared and only the component's doStop()
         // closes it - an endpoint stopping (route removed, toD cache eviction) leaves it open for the others
         component.setClientConnectionManager(pool);
@@ -149,23 +166,70 @@ public final class CamelHttpComponents {
         }
     }
 
-    /** Refuses {@code name://host/...}: the endpoint must say {@code name:https://...} or {@code name:http://...}. */
-    static final class ExplicitProtocolHttpComponent extends HttpComponent {
+    /**
+     * A camel-http component that owns its pool stack, so nothing about a pool lives outside it:
+     * <ul>
+     *   <li>the pool - {@code HttpComponent.doStop()} closes the one it was handed (endpoints mark it
+     *       {@code connectionManagerShared} and never close it themselves);</li>
+     *   <li>the idle / expired sweep - started in {@code doStart()}, shut down in {@code doStop()} before the pool
+     *       closes. Needed at all because {@code HttpClientBuilder.evictIdleConnections()} is a no-op on a shared pool.
+     *       A component no route ever resolves is never started, so it has no sweep - and no connections to sweep;</li>
+     *   <li>the gauges - a {@link MeterBinder}, so Boot's metrics auto-configuration binds it like any binder bean.</li>
+     * </ul>
+     * A named one ({@code requiredProtocolFor != null}) also refuses {@code name://host/...}: the endpoint must say
+     * {@code name:https://...} or {@code name:http://...}.
+     */
+    public static final class PooledHttpComponent extends HttpComponent implements MeterBinder {
 
-        private final String name;
+        private final String requiredProtocolFor;
+        private final PoolingHttpClientConnectionManager pool;
+        private final HttpPoolProperties props;
+        private final ConnectionPoolMetrics metrics;
+        private IdleConnectionEvictor evictor;
 
-        ExplicitProtocolHttpComponent(String name) {
-            this.name = name;
+        PooledHttpComponent(String requiredProtocolFor, PoolingHttpClientConnectionManager pool,
+                            HttpPoolProperties props, String metricName) {
+            this.requiredProtocolFor = requiredProtocolFor;
+            this.pool = pool;
+            this.props = props;
+            this.metrics = new ConnectionPoolMetrics(pool, metricName);
         }
 
         @Override
         protected Endpoint createEndpoint(String uri, String remaining, Map<String, Object> parameters) throws Exception {
-            if (!remaining.startsWith("https:") && !remaining.startsWith("http:")) {
-                throw new IllegalArgumentException("camel-http component '" + name + "' needs the protocol in the"
-                        + " endpoint URI - " + name + ":https://<service-id>/... (or " + name + ":http://...); '"
-                        + uri + "' would be sent as plain HTTP");
+            if (requiredProtocolFor != null && !remaining.startsWith("https:") && !remaining.startsWith("http:")) {
+                throw new IllegalArgumentException("camel-http component '" + requiredProtocolFor + "' needs the"
+                        + " protocol in the endpoint URI - " + requiredProtocolFor + ":https://<service-id>/... (or "
+                        + requiredProtocolFor + ":http://...); '" + uri + "' would be sent as plain HTTP");
             }
             return super.createEndpoint(uri, remaining, parameters);
+        }
+
+        @Override
+        public void doStart() throws Exception {
+            super.doStart();
+            // a new one per start: a Thread cannot be restarted, and a stopped component may be started again
+            evictor = RestClientSuppliers.evictorFor(pool, props);
+            evictor.start();
+        }
+
+        @Override
+        public void doStop() throws Exception {
+            if (evictor != null) {
+                evictor.shutdown();
+                evictor = null;
+            }
+            super.doStop();
+        }
+
+        @Override
+        public void bindTo(MeterRegistry registry) {
+            metrics.bindTo(registry);
+        }
+
+        /** For tests: whether the idle / expired sweep is running. */
+        boolean isEvictorRunning() {
+            return evictor != null && evictor.isRunning();
         }
     }
 }

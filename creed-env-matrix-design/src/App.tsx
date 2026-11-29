@@ -1,8 +1,8 @@
-import { Children, cloneElement, isValidElement } from 'react';
+import { Children, cloneElement, isValidElement, lazy, Suspense } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { ProLayout, SettingDrawer } from '@ant-design/pro-components';
-import { Button, theme } from 'antd';
+import { Button, Spin, theme } from 'antd';
 import {
   ApartmentOutlined,
   BookOutlined,
@@ -13,6 +13,7 @@ import {
   DiffOutlined,
   FileExcelOutlined,
   FileTextOutlined,
+  FunctionOutlined,
   GlobalOutlined,
   KeyOutlined,
   LinkOutlined,
@@ -40,6 +41,11 @@ import { YamlPage } from './pages/Ccrg/Yaml';
 import { ShortcutPage } from './pages/Ccrg/Shortcut';
 import { SecurePage } from './pages/Ccrg/Secure';
 import { DictPage } from './pages/Ccrg/Dict';
+
+/**
+ * Lazily loaded: the page bundles Monaco (several MB with its workers), which no other page needs.
+ */
+const JsonSchemaPage = lazy(() => import('./pages/JsonSchema'));
 
 /**
  * ProLayout draws a menu icon only on the first level (BaseMenu: `level === 0`), so the CCRG pages' icons vanished
@@ -96,6 +102,7 @@ export function App() {
             { path: '/veracode', name: t('nav.veracode'), icon: <BugOutlined /> },
             { path: '/veracode-templates', name: t('nav.veracodeTemplates'), icon: <FileExcelOutlined /> },
             { path: '/migration-risk', name: t('nav.migrationRisk'), icon: <BranchesOutlined /> },
+            { path: '/json-schema', name: t('nav.jsonSchema'), icon: <FunctionOutlined /> },
             {
               // The old ccrg-tool-ui (Vue), migrated; backend is ccrg-tool-starter behind /api/ccrg.
               path: '/ccrg',
@@ -132,6 +139,10 @@ export function App() {
           <Route path="/veracode" element={<VeracodePage />} />
           <Route path="/veracode-templates" element={<ReportTemplatesPage />} />
           <Route path="/migration-risk" element={<MigrationRiskPage />} />
+          <Route
+            path="/json-schema"
+            element={<Suspense fallback={<Spin style={{ display: 'block', margin: '96px auto' }} />}><JsonSchemaPage /></Suspense>}
+          />
           <Route path="/ccrg" element={<Navigate to="/ccrg/install" replace />} />
           <Route path="/ccrg/install" element={<InstallPage />} />
           <Route path="/ccrg/report" element={<PromptPage />} />

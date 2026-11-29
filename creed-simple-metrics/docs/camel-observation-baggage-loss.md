@@ -21,7 +21,7 @@
 
 ### 假设 1(错):是新加的 `ObservationExecChainHandler` 自己把 MDC 搞坏了
 
-`CamelConfig.httpComponent` 里加 `ObservationExecChainHandler`(hc5,Micrometer 官方 HTTP 客户端埋点)
+`CamelHttpComponents.configure` 里加 `ObservationExecChainHandler`(hc5,Micrometer 官方 HTTP 客户端埋点)
 的那次改动之后,`correlationTraceId` 就开始丢——很自然先怀疑它。反编译本地仓库实际解析到的
 `micrometer-core-1.15.1.jar`,`ObservationExecChainHandler.execute(ClassicHttpRequest, Scope, ExecChain)`
 (同步版,camel-http 走的就是它)的字节码显示:
@@ -100,7 +100,7 @@ endpoint,对比结果。
 含本文事发时怀疑过又被排除的 `ObservationExecChainHandler`)本来就完全不依赖它,它更像是历史遗留/顺带
 装上的依赖,留着只有风险没有必要收益。
 
-`CamelConfig.httpComponent` 里的 `ObservationExecChainHandler` 保持**启用**——它不是问题本身(假设 1
+`CamelHttpComponents.configure` 里的 `ObservationExecChainHandler` 保持**启用**——它不是问题本身(假设 1
 已经排除),去掉 `camel-observation-starter` 之后重新验证:同一个 curl 请求,hc5 exec chain 入口和出口的
 `correlationTraceId` 都恢复正常,和入站 `TracingFilter` 记的值完全一致。
 

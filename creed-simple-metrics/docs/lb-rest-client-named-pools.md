@@ -18,8 +18,8 @@ dashboard 和 PromQL 也就对不上。
 | `clusterPool` | `creed.partner.http` | `loadBalancedPool` |
 | `<name>Pool` | `creed.partner.rest-clients.<name>` | `loadBalancedPool-<name>` |
 | `healthCheckPool` | `creed.partner.health-check.http` | `healthCheckPool` |
-| `camelHttpConnectionManager` | `creed.camel.http` | `camelHttpPool` |
-| `<name>ConnectionManager` | `creed.camel.http-components.<name>` | `camelHttpPool-<name>` |
+| camel-http 组件 `http` 的池 | `creed.camel.http` | `camelHttpPool` |
+| camel-http 组件 `<name>` 的池 | `creed.camel.http-components.<name>` | `camelHttpPool-<name>` |
 
 - 每类池有一个**基础名**（`LOAD_BALANCED` / `HEALTH_CHECK` / `CAMEL_HTTP`）。默认池就用基础名
   （`PoolMetricNames.of(base)`），批量声明的池是 `<基础名>-<name>`（`PoolMetricNames.of(base, name)`）。

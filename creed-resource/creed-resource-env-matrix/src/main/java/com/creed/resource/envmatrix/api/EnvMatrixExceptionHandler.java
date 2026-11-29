@@ -3,6 +3,7 @@ package com.creed.resource.envmatrix.api;
 import com.creed.resource.envmatrix.service.AesCryptoService;
 import com.creed.resource.envmatrix.service.AesRecordService;
 import com.creed.resource.envmatrix.service.EnvMatrixService;
+import com.creed.resource.envmatrix.service.JsonSchemaValidationService;
 import com.creed.resource.envmatrix.service.ReleaseService;
 import com.creed.resource.envmatrix.service.splunk.SplunkLoginClient;
 import com.creed.resource.envmatrix.service.splunk.SplunkSessionService;
@@ -117,6 +118,20 @@ public class EnvMatrixExceptionHandler {
     @ExceptionHandler(AesCryptoService.DecryptException.class)
     ResponseEntity<Map<String, Object>> aesDecrypt(AesCryptoService.DecryptException e) {
         return ResponseEntity.unprocessableEntity().body(body("decrypt_failed", e.getMessage(), null));
+    }
+
+    /** The schema itself is unusable (not JSON, an unresolvable $ref, an unknown $schema): nothing to judge against. */
+    @ExceptionHandler(JsonSchemaValidationService.InvalidSchemaException.class)
+    ResponseEntity<Map<String, Object>> invalidSchema(JsonSchemaValidationService.InvalidSchemaException e) {
+        return ResponseEntity.unprocessableEntity().body(body("invalid_schema", e.getMessage(), null));
+    }
+
+    @ExceptionHandler(JsonSchemaValidationService.InvalidRequestException.class)
+    ResponseEntity<Map<String, Object>> jsonSchemaRequest(JsonSchemaValidationService.InvalidRequestException e) {
+        Map<String, String> field = new LinkedHashMap<>();
+        field.put("field", e.field());
+        field.put("message", e.getMessage());
+        return ResponseEntity.badRequest().body(body("validation_failed", "request payload is invalid", List.of(field)));
     }
 
     /** Someone else saved the same row first; the config page should reload and retry. */

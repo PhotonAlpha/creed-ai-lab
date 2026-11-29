@@ -10,8 +10,8 @@ package com.creed.simple.lb;
  *   <tr><td>{@code clusterPool}</td><td>{@code creed.partner.http}</td><td>{@code loadBalancedPool}</td></tr>
  *   <tr><td>{@code <name>Pool}</td><td>{@code creed.partner.rest-clients.<name>}</td><td>{@code loadBalancedPool-<name>}</td></tr>
  *   <tr><td>{@code healthCheckPool}</td><td>{@code creed.partner.health-check.http}</td><td>{@code healthCheckPool}</td></tr>
- *   <tr><td>{@code camelHttpConnectionManager}</td><td>{@code creed.camel.http}</td><td>{@code camelHttpPool}</td></tr>
- *   <tr><td>{@code <name>ConnectionManager}</td><td>{@code creed.camel.http-components.<name>}</td><td>{@code camelHttpPool-<name>}</td></tr>
+ *   <tr><td>camel-http component {@code http}'s pool</td><td>{@code creed.camel.http}</td><td>{@code camelHttpPool}</td></tr>
+ *   <tr><td>camel-http component {@code <name>}'s pool</td><td>{@code creed.camel.http-components.<name>}</td><td>{@code camelHttpPool-<name>}</td></tr>
  * </table>
  *
  * The base names are what the Grafana panels and the PromQL in {@code docs/connection-pool-tuning.md} filter on —

@@ -61,7 +61,7 @@ LoadBalancer 轮询健康实例。
    下游 bulk 端点支持 `?fail=true` 故障注入，可用请求体 `{"failOrder":true}` 触发该分支。
 
 **同一个下游 POST、两种客户端对比**：`POST /camel/api/reserve/http-component` 走 Camel
-`<to uri="https://catalog-resource/...">`（`CamelConfig#httpComponent`，`LoadBalancerRoutePlanner` 建连时解析实例），
+`<to uri="https://catalog-resource/...">`（`CamelHttpComponents` 构建的默认 camel-http 组件，`LoadBalancerRoutePlanner` 建连时解析实例），
 `POST /camel/api/reserve/rest-client` 走 `@LoadBalanced` 的 `clusterRestClient`（发出前由
 `LoadBalancerInterceptor` 解析）。两者调用 catalog `/api/catalog/reserve`、返回同一个信封
 `{client, downstream, status, elapsedMs, body}`，下游 4xx 原样透传、5xx 映射为 502（`ReserveComparisonProcessor`）。

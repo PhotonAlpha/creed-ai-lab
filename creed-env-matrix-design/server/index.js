@@ -974,6 +974,13 @@ const server = createServer(async (req, res) => {
       });
     }
 
+    // The JSON Schema page's validator is the Java backend's (networknt json-schema-validator). The mock stays
+    // dependency-free, and a second validator here would be a second judge that disagrees on edge cases.
+    if (req.method === 'POST' && path === '/json-schema/validate') {
+      return fail(res, 501, 'not_supported_in_mock',
+        'JSON Schema validation runs only in creed-resource-env-matrix - point VITE_API_TARGET at it (e.g. the dev profile on :3001)');
+    }
+
     return fail(res, 404, 'not_found', `no route for ${req.method} ${url.pathname}`);
   } catch (e) {
     console.error('[mock] request failed', e);

@@ -250,6 +250,67 @@ Encrypt/decrypt a property value; save the ciphertext **and its randomkey** per 
 - Page: decrypted column clears whenever a key field changes. `ServerList` is `memo`'d with a
   content-keyed `saved` set — ~717 checkboxes unfiltered re-rendered per keystroke otherwise.
 
+## JSON Schema tool (`/json-schema`, `POST /json-schema/validate`)
+
+Dev aid: OpenAPI → JSON Schema → sample, JSON → schema (browser), validation (backend, networknt
+`json-schema-validator` 3.0.9 — the Jackson 3 line). The backend is the only judge; the mock answers 501.
+Conversion rules are in the frontend README ("JSON Schema tool"); backend landmines in the module's HANDOFF.
+
+- **OpenAPI 3.0 → draft-04, never 2020-12** (boolean `exclusiveMinimum` changes meaning); 3.1 is copied as is, with a
+  warning for 3.0 idioms left in a 3.1 document. Component schemas go to `$defs` / `definitions` as refs, not inlined
+  (recursive models). Own converter (`openapi.ts`), not `@openapi-contrib/openapi-schema-to-json-schema` (yargs,
+  `@types/node`, openapi-typescript as runtime deps).
+- **Direction is projected in the browser**: request drops `readOnly`, response drops `writeOnly`, from `properties`
+  AND `required`. networknt's readOnly mode only flags presence and starts at draft-07.
+- **Backend: a fresh `SchemaRegistry` per call** (it caches by `$id`); **in-document refs are checked up front**
+  (`preloadSchema` does not); the loader's `allow` admits only `json-schema.org` (the classpath loader is on by default).
+- **Monaco is bundled, never the CDN** (`loader.config({ monaco })`), imported from `monaco-editor/editor/editor.api` +
+  `languages/features/json/register` + `languages/definitions/yaml/register` (`exports` maps `./*` onto `esm/vs/*`).
+  The page is `lazy()` so the 2.8 MB chunk stays off other pages. `automaticLayout: true` — editors in hidden tabs.
+- **Shared code is in `src/common/jsonSchema/`** (asked for, 2026-11-27): dialect list + `$schema` URIs (the API's
+  `defaultDialect` type too), JSON Pointer, `mapSchemas` / `forEachSchema` / `mapRefs` over every subschema position
+  of all five drafts (`dependencies` included, data keywords never), and `convertDialect`. Generators and validation
+  import it; don't grow a second keyword list in a page — the two copies that existed had already drifted.
+- **Target version** = `convertDialect`: up to 2020-12 (lossless), then down (lossy, every dropped keyword a warning
+  with its pointer). Keywords beside `$ref`: dropped going up from ≤ draft-07 (they were ignored), wrapped as
+  `allOf: [{$ref}]` going down to ≤ draft-07 (they applied). Verified: 60 conversions of the example document, same
+  backend verdict on a good and a broken sample in every version.
+- **Common parts** (`pages/JsonSchema/common.ts`, JSON → Schema tab): the envelope shared by several messages
+  (`serviceRequestHeader.requesterContext`, `…profile.customerInfo`) becomes `$defs` + `$ref`, the message's own extras
+  (`serviceRequestBody.data`) stay inline. A *part* = a **leaf object** (all children scalar, ≥ 2 fields); containers
+  are extracted too with the "outer objects" switch (default on; a container def refers to the leaf defs, extras kept by `allOf`). Two sources: a user-pasted **common JSON** (authoritative about where the parts are) and
+  **candidates** detected across a top-level array of samples (same property name + key-set Jaccard ≥ 0.6, in ≥ 2
+  samples; structure alone is not enough — `{id,name}` is everywhere). Node ⊆ part → `$ref`; node has extra keys →
+  `allOf:[{$ref},{properties:extras}]`; shared key of another type → kept inline + warning. Inferred `required` of a
+  part from one skeleton is "every field" — expect to edit it. Done after inference, before `retarget`, so older
+  drafts get `definitions` via `convertDialect`.
+- **base.json output** (2026-11-28, reworked the same day): the path and `$id` are **placeholders the user edits**, not a
+  backend location — an earlier version stored `resources/schema/common/base.json` and served it from `GET /base`; that
+  was removed on request. Now `buildBase(commonJson)` makes the document in the browser (its `$id` = path resolved against
+  the schema's `$id`), `partsFromBase` finds each def's place by walking the unreferenced *root* def (`Envelope`, path `[]`)
+  down its `$ref`s, and the schema is `{ $schema, $id, allOf: [{$ref: <path>#/$defs/Envelope}, <residual>] }`, no `$defs`.
+  Validation: the page sends base.json in `resources` (`{iri: text}`) — the only external refs the backend will load.
+  `residual()` = what the message has beyond the def, at any depth, through `properties` **and array `items`** (missing
+  `items` silently dropped fields once), with `required` for the extras; `null` (kept inline) on a type change **or a
+  required field the node lacks**. `applyCommon` counts per part object and de-duplicates names across sources (a
+  skeleton and a candidate `CustomerInfo` once shared one `$defs` entry). Candidate ids are name|path|keys, never an
+  index (a ticked index moved to another candidate on edit). The validator gets the
+ - **Field rules** (`fields.ts`, 2026-11-28): `required` does not reject `""`, so required strings get `minLength: 1`
+  (`pattern: "\\S"` with "not blank"); **optional-but-present may be empty** (the user's convention). Overrides are keyed
+  by field path (`a.b`, `list[].x`) and applied to the inferred message AND to the common JSON's inferred schema as a
+  whole (`Refine`) before `partsFromSkeleton` / `buildBase` slice parts out of it (`sliceAt`) — slicing per part from raw
+  instances lost the path context. Candidates are not refined. `applyFieldRules` is idempotent (it strips its own
+  `minLength` / `pattern` first).
+- **Page review fixes (2026-11-28, verified in Chrome against the dev profile)**: `residual()` now refuses a node whose
+  `minLength`/`pattern`/`enum`/`format`/`const`/min/max differ from the part (a `$ref` silently dropped them — raw
+  candidates lost the field rules; `refineCandidate` slices them from the refined message instead). Array-as-samples are
+  validated one request per sample (the schema describes ONE element; handing over the array always failed on the root
+  type). base.json is retargeted with the schema, and `<path>#/$defs/` refs rewritten to `#/definitions/` for ≤ draft-07.
+  antd 5.29 deprecates `Input addonBefore` → `Space.Compact` + `Space.Addon`. The Monaco console errors
+  (`UNKNOWN service ICodeLensCache` …) come from the trimmed `monaco.ts` imports, are harmless, and predate this work.
+- These modules import each other with `.ts` extensions so `npm run test:json-schema` (`node --test`, Node 24 type
+  stripping, no test runner dependency) runs them.
+
 ## Frontend (`creed-env-matrix-design`)
 
 Vite 8 + React 19 + **antd 5.29.3** + `@ant-design/pro-components` 2.8.10 + **`@antv/g6` 5.1.1**.

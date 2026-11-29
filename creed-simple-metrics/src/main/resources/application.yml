@@ -183,7 +183,7 @@ creed:
         # internal headers, not a downstream's own response headers. Content-Type needs no listing (set by the binding).
         # A listed name goes out even where Camel's own list would stop it - never list Content-Length/Transfer-Encoding.
         outbound-allowed: ${CREED_REST_OUTBOUND_ALLOWED:Cache-Control,Content-Disposition,Location,Retry-After,ETag,Last-Modified}
-    # camel-http pool (CamelConfig.camelHttpConnectionManager + camelHttpPoolEvictor); same
+    # default camel-http component `http`/`https` (NamedHttpComponentRegistrar, owns pool + evictor); same
     # HttpPoolProperties shape and lifecycle rules as creed.partner.http below. Unset keys take
     # HttpPoolProperties' defaults. No keep-alive key: the component uses HttpClient's
     # DefaultConnectionKeepAliveStrategy, so max-idle-time is what bounds idle connections here.
@@ -203,11 +203,11 @@ creed:
     # required (<name>://... is refused: camel-http would send it as plain HTTP). Unset keys inherit
     # creed.camel.http above. None declared: every route is on the default pool.
     # Design + comparison: docs/camel-http-per-endpoint-pools.md
-    # http-components:
-    #  catalog-bulk:
-    #    max-total: 10
-    #    max-per-route: 5
-    #    response-timeout: 60s
+    http-components:
+      catalog-bulk:
+        max-total: 10
+        max-per-route: 5
+        response-timeout: 60s
   audit:
     legacy-filter:
       enabled: true

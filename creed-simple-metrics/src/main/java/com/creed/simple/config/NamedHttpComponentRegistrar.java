@@ -1,20 +1,16 @@
 package com.creed.simple.config;
 
-import com.creed.metrics.ConnectionPoolMetrics;
+import com.creed.simple.config.CamelHttpComponents.PooledHttpComponent;
 import com.creed.simple.lb.HttpPoolProperties;
 import com.creed.simple.lb.LoadBalancerRoutePlanner;
-import com.creed.simple.lb.PoolMetricNames;
 import com.creed.simple.lb.RestClientSuppliers;
-import io.micrometer.core.instrument.binder.MeterBinder;
 import io.micrometer.observation.ObservationRegistry;
-import org.apache.camel.component.http.HttpComponent;
-import org.apache.hc.client5.http.impl.IdleConnectionEvictor;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.springframework.beans.BeansException;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.BeanFactoryAware;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
-import org.springframework.beans.factory.support.AbstractBeanDefinition;
 import org.springframework.beans.factory.support.BeanDefinitionBuilder;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.beans.factory.support.BeanDefinitionRegistryPostProcessor;
@@ -25,29 +21,29 @@ import org.springframework.core.env.Environment;
 import org.zalando.logbook.Logbook;
 
 import java.time.Duration;
-import java.util.function.Supplier;
 
 /**
- * One camel-http component per {@code creed.camel.http-components.<name>} - per-endpoint isolation (asked for,
- * 2026-11-11): a cluster's bulk and real-time calls on separate pools, so a slow bulk export cannot take the
+ * Every camel-http component of this module, from one place: the default {@code http} (alias {@code https}, from
+ * {@code creed.camel.http.*}) and one per {@code creed.camel.http-components.<name>} - per-endpoint isolation (asked
+ * for, 2026-11-11): a cluster's bulk and real-time calls on separate pools, so a slow bulk export cannot take the
  * connections the real-time path needs. A route picks one by its scheme: {@code catalog-bulk:https://catalog-resource/...}.
  *
- * <p>For {@code catalog-bulk} it registers:
- * <ul>
- *   <li>{@code catalog-bulk} - the {@link HttpComponent}, built by {@link CamelHttpComponents} like the default one;</li>
- *   <li>{@code catalog-bulkConnectionManager} - its mTLS pool ({@code destroyMethod=""}: the component's
- *       {@code doStop()} closes it, as for the default pool);</li>
- *   <li>{@code catalog-bulkPoolEvictor} - its idle / expired sweep;</li>
- *   <li>{@code catalog-bulkPoolMetrics} - gauges tagged {@code camelHttpPool-catalog-bulk}.</li>
- * </ul>
+ * <p>One bean per component, named after it - a {@link PooledHttpComponent}, which owns its mTLS pool, idle sweep and
+ * gauges (tag {@code camelHttpPool} for the default, {@code camelHttpPool-<name>} otherwise). The default goes through
+ * the same path as the named ones on purpose: they used to be wired twice (here and as {@code @Bean}s in
+ * {@link CamelConfig}), and the two copies had started to read the same keys differently.
  *
  * <p>A {@link BeanDefinitionRegistryPostProcessor} ({@code static @Bean}), as {@code ClusterClientBeanRegistrar} in
  * creed-gateway-partner: the names come straight off the {@link Environment}; every collaborator is resolved lazily
- * from the {@link BeanFactory} when the bean is created. Camel finds the component by bean name, as it finds
- * {@code https}.
+ * from the {@link BeanFactory} when the component is created. Camel finds a component by bean name or alias.
  */
+@Slf4j
 public class NamedHttpComponentRegistrar
         implements BeanDefinitionRegistryPostProcessor, EnvironmentAware, BeanFactoryAware {
+
+    /** Outbound mTLS bundle of every camel-http pool; a missing bundle degrades to a non-mTLS pool. */
+    static final String CLIENT_BUNDLE = "creed.partner.client-bundle";
+    static final String CLIENT_BUNDLE_DEFAULT = "creed-partner-server";
 
     private Environment environment;
     private BeanFactory beanFactory;
@@ -64,12 +60,11 @@ public class NamedHttpComponentRegistrar
 
     @Override
     public void postProcessBeanDefinitionRegistry(BeanDefinitionRegistry registry) {
+        register(registry, CamelHttpComponents.DEFAULT_NAME, false, CamelHttpComponents.defaults(environment));
+        requireFree(registry, CamelHttpComponents.DEFAULT_ALIAS);
+        registry.registerAlias(CamelHttpComponents.DEFAULT_NAME, CamelHttpComponents.DEFAULT_ALIAS);
         for (String name : CamelHttpComponents.names(environment)) {
-            if (registry.containsBeanDefinition(name)) {
-                throw new IllegalStateException(CamelHttpComponents.NAMED + "." + name
-                        + ": a bean of that name already exists - pick another component name");
-            }
-            register(registry, name);
+            register(registry, name, true, CamelHttpComponents.named(environment, name));
         }
     }
 
@@ -78,45 +73,40 @@ public class NamedHttpComponentRegistrar
         // all registration happens in postProcessBeanDefinitionRegistry
     }
 
-    private void register(BeanDefinitionRegistry registry, String name) {
-        HttpPoolProperties props = CamelHttpComponents.named(environment, name);
-        String pool = name + "ConnectionManager";
+    private void register(BeanDefinitionRegistry registry, String name, boolean named, HttpPoolProperties props) {
+        requireFree(registry, name);
+        // definitions only: the pool is built when Spring creates the bean
+        log.info("Registering camel-http component '{}' (max-total {}, max-per-route {}, response-timeout {})",
+                name, props.maxTotal(), props.maxPerRoute(), props.responseTimeout());
+        registry.registerBeanDefinition(name, BeanDefinitionBuilder
+                .genericBeanDefinition(PooledHttpComponent.class, () -> create(name, named, props))
+                .getBeanDefinition());
+    }
 
-        define(registry, pool, PoolingHttpClientConnectionManager.class, () -> RestClientSuppliers.connectionManagerFrom(
+    private PooledHttpComponent create(String name, boolean named, HttpPoolProperties props) {
+        PoolingHttpClientConnectionManager pool = RestClientSuppliers.connectionManagerFrom(
                 RestClientSuppliers.resolveClientBundleOrNull(beanFactory.getBean(SslBundles.class),
-                        environment.getProperty("creed.partner.client-bundle", "creed-partner-server")), props),
-                null, "");
-        define(registry, name + "PoolEvictor", IdleConnectionEvictor.class,
-                () -> RestClientSuppliers.evictorFor(bean(pool), props), "start", "shutdown");
-        define(registry, name + "PoolMetrics", MeterBinder.class,
-                () -> new ConnectionPoolMetrics(bean(pool), PoolMetricNames.of(PoolMetricNames.CAMEL_HTTP, name)), null, null);
+                        environment.getProperty(CLIENT_BUNDLE, CLIENT_BUNDLE_DEFAULT)), props);
+        return named
+                ? CamelHttpComponents.createNamed(name, pool, props, shared())
+                : CamelHttpComponents.create(pool, props, shared());
+    }
+
+    private CamelHttpComponents.Shared shared() {
         // Binder, not Environment.getProperty: "1s" -> Duration needs Boot's conversion
         Binder binder = Binder.get(environment);
-        define(registry, name, HttpComponent.class, () -> CamelHttpComponents.createNamed(name, bean(pool), props,
-                new CamelHttpComponents.Shared(
-                        beanFactory.getBean(LoadBalancerRoutePlanner.class),
-                        beanFactory.getBean(ObservationRegistry.class),
-                        beanFactory.getBean(Logbook.class),
-                        binder.bind("creed.audit.pool-stats.every", Integer.class).orElse(100),
-                        binder.bind("creed.audit.pool-stats.slow-threshold", Duration.class)
-                                .orElse(Duration.ofSeconds(1)))),
-                null, null);
+        return new CamelHttpComponents.Shared(
+                beanFactory.getBean(LoadBalancerRoutePlanner.class),
+                beanFactory.getBean(ObservationRegistry.class),
+                beanFactory.getBean(Logbook.class),
+                binder.bind("creed.audit.pool-stats.every", Integer.class).orElse(100),
+                binder.bind("creed.audit.pool-stats.slow-threshold", Duration.class).orElse(Duration.ofSeconds(1)));
     }
 
-    private PoolingHttpClientConnectionManager bean(String name) {
-        return beanFactory.getBean(name, PoolingHttpClientConnectionManager.class);
-    }
-
-    private static <T> void define(BeanDefinitionRegistry registry, String name, Class<T> type, Supplier<T> supplier,
-                                   String initMethod, String destroyMethod) {
-        AbstractBeanDefinition definition = BeanDefinitionBuilder.genericBeanDefinition(type, supplier).getBeanDefinition();
-        if (initMethod != null) {
-            definition.setInitMethodName(initMethod);
+    private static void requireFree(BeanDefinitionRegistry registry, String name) {
+        if (registry.containsBeanDefinition(name) || registry.isAlias(name)) {
+            throw new IllegalStateException("camel-http component '" + name
+                    + "': a bean of that name already exists - pick another component name");
         }
-        if (destroyMethod != null) {
-            // "" = none: the pool is closed by its component's doStop(), not by Spring
-            definition.setDestroyMethodName(destroyMethod);
-        }
-        registry.registerBeanDefinition(name, definition);
     }
 }

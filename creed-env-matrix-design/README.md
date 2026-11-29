@@ -100,6 +100,7 @@ sets both targets to the mock.
 | `npm run bff` | BFF on `:3002` (`BFF_PORT`); loads `.env.server.local` — every variable is in `.env.server.example` |
 | `npm run package:bff` | Copy `dist/` + the BFF into `release/env-matrix-bff/` with only `pg` installed — see [DEPLOY.md](./DEPLOY.md) |
 | `npm run test:server` | `node --test` for the Splunk broker (`server/**/*.test.js`) |
+| `npm run test:json-schema` | `node --test` for the JSON Schema tool (`src/common/jsonSchema`, `src/pages/JsonSchema`) |
 | `npm run build` | Type-check and produce `dist/` |
 | `npm run typecheck` | Types only |
 
@@ -719,6 +720,97 @@ the dev proxy registers the same value and rewrites it to `/api`, so changing it
   (`VITE_CCRG_CONFLUENCE_BASE`; the old URL was two hosts pasted together). The guideline banner shows only
   when `VITE_CCRG_GUIDELINE_URL` is set. Dropped: Batch's unreachable zip-upload dialog.
 
+### JSON Schema tool (`/json-schema`)
+
+A development aid. Three tabs; everything except the last step runs in the browser, and **the backend is the only
+judge** of validity (`POST /api/env-matrix/json-schema/validate`, networknt `json-schema-validator` 3.x).
+
+| Tab | Input → output | Library |
+|---|---|---|
+| OpenAPI → Schema & sample | an `openapi.yaml` (YAML or JSON, opened or pasted) → pick a request body, a response (per status and content type) or a component schema → a standalone JSON Schema + a sample JSON | `yaml`, own converter (`openapi.ts`), `openapi-sampler` |
+| JSON → Schema | a JSON sample → an inferred 2020-12 schema (optionally: a top-level array = several samples merged) | `genson-js` |
+| Validate | schema + JSON → valid, or a table of errors (JSON Pointer, keyword, message, schema location); clicking a row selects the spot in the editor | backend |
+
+Both generator tabs have a **Target version** dropdown (draft-04 / 06 / 07, 2019-09, 2020-12; default: as
+generated). Changing it converts keyword by keyword — `definitions` ↔ `$defs`, boolean ↔ numeric
+`exclusiveMinimum`, tuple `items` ↔ `prefixItems`, `dependencies` ↔ `dependentRequired` / `dependentSchemas`,
+`id` ↔ `$id`, `const` ↔ `enum`, keywords beside `$ref` (ignored up to draft-07, applied from 2019-09) — not just
+`$schema`. Up is lossless; down drops what the older version cannot express (`unevaluatedProperties`,
+`if`/`then`/`else` before draft-07, `contains` / `propertyNames` before draft-06 …) and lists every such loss, with its
+location, above the schema. The sample is always drawn from the schema as generated (it does not depend on the version).
+Verified against the backend: every body of the example document, in all five versions, gives the same verdict for a
+correct and a broken sample.
+
+The first two tabs hand their output to the third ("Validate the sample with this schema"). Editors are Monaco,
+bundled (no CDN) and loaded only with this page; their contents survive a reload (sessionStorage).
+
+**Common parts (JSON → Schema tab).** Messages of one platform share an envelope (`serviceRequestHeader.requesterContext`,
+`serviceRequestBody.profile.customerInfo`) and differ in the rest (`serviceRequestBody.data`). Instead of repeating the
+envelope in every schema, the generator can refer to it. A *part* is an object whose fields are all plain values
+(≥ 2 fields); with "outer objects" on (always, for base.json), the objects directly under the root are parts too. Sources:
+- **Common JSON** — paste the envelope. Two ways to use it:
+  - *Into this schema's `$defs`*: its parts become `$defs` entries of the generated schema.
+  - *Into a separate base.json*: it becomes a second document, `base.json`, shown under the schema, and the schema becomes
+    `{ "$schema", "$id": "https://schema.example.com/message.json", "allOf": [ { "$ref": "common/base.json#/$defs/Envelope" }, { "properties": <what the message adds>, "required": [...] } ] }`
+    with no `$defs` of its own. **`$id` and the path are placeholders** — edit them to where the files will live in
+    production; base.json's own `$id` is the path resolved against the schema's `$id`. Nothing is fetched from or stored
+    on the backend.
+- **Detected candidates** — with "Top-level array = several samples" on, same-named objects with similar fields (Jaccard ≥ 0.6)
+  in ≥ 2 messages are listed to tick.
+A message node with more than the part becomes `allOf: [{$ref}, <extra properties>]` (extras at any depth are kept, inside
+array elements too); a node with a shared key of another type, or lacking a field the part requires, is left inline with a
+warning (a `$ref` would reject the sample it came from). Parts of the same name from different sources get distinct
+`$defs` names (`CustomerInfo2`). A part inferred from one sample has every field `required` — edit it.
+
+"Validate the JSON with this schema" sends base.json along (`resources: { <its $id>: <text> }` on `POST /validate`),
+so the `$ref` resolves; the validate tab lists the documents sent and can stop sending them.
+
+**Field rules (JSON → Schema tab).** `required` only checks that a key is present — `"channelId": ""` passes. With
+"Required strings may not be empty" (on by default) every required string gets `minLength: 1`; "Not blank either" uses
+`pattern: "\\S"` instead (rejects `"  "`). **Optional fields that are present may be empty.** Whether a field is required
+cannot be read from a sample, so the "Field rules" table lists every field (path, type) with Required / Not empty /
+Nullable checkboxes, starting from the inferred values; changes are kept per path (sessionStorage) and survive editing
+the sample. "Paste field list" takes lines copied from a spec (`path<Tab>Y`, also `,` / `;`, `M`/`O`, `必填`/`可选`;
+`a.b`, `list[].x`, `$.a.b`, `/a/b`). The rules apply to the common JSON too, before its parts are cut out, so the
+constraints land in `$defs` / base.json as well. Detected candidates are not affected (they are merged from several samples).
+
+**Details worth knowing.** A field the sample only shows as `null` gets a type picker in the field table (it stays
+nullable). Detected candidates are cut from the rule-applied message schema, so their `$defs` keep `minLength`; a node
+whose constraints (`minLength`, `pattern`, `enum` …) differ from the common part's is kept inline with a warning. With
+"Top-level array = several samples", "Validate" checks **each sample on its own** (the schema describes one message) and
+lists them `#1 ✓ #2 ✗ 3`. With a target version other than 2020-12, **base.json is converted too** and the schema's
+`$ref` follows (`#/definitions/…` up to draft-07). A bad `$id` / path is reported at the inputs; a common JSON that shares
+no top-level key with the sample says so. The validate tab's "Referenced documents" panel shows the documents sent with
+the schema, editable (IRI and content), and can add or remove them. Switches and choices on the tab survive a reload.
+
+**Shared code** lives in `src/common/jsonSchema/` and is used by every generator and by validation: the dialect list
+and `$schema` URIs (also the API's `defaultDialect` type), JSON Pointer parsing / resolving, the one walker over every
+subschema position of all five drafts, and the version converter. Pure TypeScript — `npm run test:json-schema` runs it
+and the page's generators under plain node.
+
+**How an OpenAPI schema becomes a JSON Schema** (`src/pages/JsonSchema/openapi.ts`):
+- The body's schema is the root; every `components/schemas` entry it reaches is copied under `$defs`
+  (`definitions` for draft-04) and the refs rewritten. Refs stay refs, so recursive models work. Refs to
+  `requestBodies` / `responses` / path items are followed when listing the bodies.
+- **3.1** schemas are JSON Schema 2020-12 and are copied as they are; a 3.1 document still written the 3.0 way
+  (boolean `exclusiveMinimum`, `nullable`) gets a warning.
+- **3.0** schemas are a draft-04 dialect, so they are converted and labelled **draft-04** (not 2020-12 — that would
+  change what `exclusiveMinimum: true` means): `nullable` → a `"null"` type (and `null` in `enum`), `example` →
+  `examples`, `discriminator` / `xml` / `externalDocs` / `deprecated` dropped, OpenAPI-only formats (`int32`, `byte`,
+  …) dropped. Swagger 2.0 is refused with a message.
+- **Direction**: in a request, `readOnly` properties are removed from `properties` *and* `required`; in a response,
+  `writeOnly` ones. Done here, not by the validator: its readOnly mode only flags presence, leaves `required`
+  alone and does not exist before draft-07. A component schema can be converted for either direction or both.
+- Samples come from the generated schema (`example` / `default` / `enum` first, then type defaults), skipping the
+  hidden direction; "required properties only" is `skipNonRequired`.
+
+**Validation** (backend): the dialect comes from `$schema`, else the page's "Dialect without `$schema`" (default
+2020-12). "Assert format" is on by default — since 2019-09 `format` is otherwise an annotation and a wrong date
+passes. JSON that is not JSON is an invalid verdict with a line and column (a duplicate key counts). A schema that
+cannot be used — not JSON, a `$ref` that does not resolve *anywhere in it* (checked up front, not only where the
+instance goes), an unknown `$schema` — is a 422 shown above the editors. No `$ref` to another document is ever
+fetched, over the network or off the classpath. The mock answers `501`: validation needs the Java backend.
+
 ## 6. API
 
 Base path `/api/env-matrix`. Filters are repeated query parameters —
@@ -760,6 +852,7 @@ Base path `/api/env-matrix`. Filters are repeated query parameters —
 | `PUT` | `/aes/records/{id}` | Update → `409 duplicate_aes_record` if the identity collides |
 | `DELETE` | `/aes/records?ids=…` | Delete several → `204`; unknown ids ignored |
 | `POST` | `/aes/records/decrypt` | `{items: [{id, iv}]}` (Secret Key from the record) → per-row `{id, plainValue \| error, message}` |
+| `POST` | `/json-schema/validate` | `{schema, json, formatAssertions?, defaultDialect?}` (both as text) → `200 {valid, dialect, formatAssertions, errors[]}`; `422 invalid_schema`; `400` too large / unknown dialect; mock: `501` |
 
 Errors use one envelope: `{error, message, fields?, time}`.
 
@@ -842,6 +935,12 @@ into the query string is turned off. The drawer's labels follow the language tog
 - **`@antv/g6` alone, not `@ant-design/graphs`.** The React wrapper pulls in `styled-components@6`
   and `@antv/graphin` to save a thin `Graph` wrapper; this app already carries one React-19 compat
   shim and does not need another moving part. G6 itself declares no React peer dependency.
+- **JSON Schema page: `yaml`, `openapi-sampler`, `genson-js`, `jsonc-parser`, `monaco-editor` + `@monaco-editor/react`.**
+  Not `@openapi-contrib/openapi-schema-to-json-schema`: its runtime dependencies include `yargs`, `@types/node` and
+  `openapi-typescript`, and the 3.0 → draft-04 rules are a few dozen lines (`openapi.ts`). Monaco is imported from
+  `monaco-editor/editor/editor.api` + the JSON / YAML registrations (not the main entry, which carries every
+  language) and handed to the React wrapper with `loader.config({ monaco })` — the wrapper's default fetches the
+  editor from a CDN. The page is `lazy()`-loaded so the ~2.8 MB editor chunk stays off every other page.
 - **`react-router-dom` 7.18.1** still trips `GHSA-qwww-vcr4-c8h2` (RSC-mode CSRF) in `npm audit`.
   This is a plain `BrowserRouter` SPA with no RSC mode and no server actions, so the path is not
   reachable, and there is no fixed 7.x yet. Do **not** downgrade: 7.11.0 and earlier carry 14

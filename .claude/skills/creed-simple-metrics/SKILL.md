@@ -25,8 +25,8 @@ gotcha writeup (including the three schema/attribute-name traps under Camel 4's 
 ## Two downstream-call patterns coexist
 
 - **camel-http + `LoadBalancerRoutePlanner`** (`fetch-catalog`/`fetch-order`/`fetch-payment`): routes
-  keep plain `https://<service-id>/...` endpoint URIs; `CamelConfig.httpComponent`'s
-  `HttpClientConfigurer` installs the route planner, which resolves the service-id via
+  keep plain `https://<service-id>/...` endpoint URIs; the default camel-http component's
+  `HttpClientConfigurer` (`CamelHttpComponents.configure`) installs the route planner, which resolves the service-id via
   `DiscoveryClient`/`LoadBalancerClient.choose()` at connect time — the replacement for the removed
   `ServiceCall` EIP. `choose(...)` is only half of what the `@LoadBalanced` path's `execute(...)` does,
   so this path has **no `LoadBalancerLifecycle` callbacks** (no `loadbalancer.requests.*` metrics), no
@@ -55,10 +55,14 @@ notes: `docs/camel-http-loadbalancer.md` 运行时开关 section.
 Isolation is **one `HttpComponent` bean per pool** (2026-11-11, asked for: a cluster's bulk vs real-time calls), not a
 pool swapped per endpoint: camel-http treats only the *component's* pool as shared — an endpoint holding any other pool
 closes it in `doStop()` (`HttpEndpoint`, reference compare), so a removed route or an evicted `toD` endpoint would kill
-its siblings' pool. `NamedHttpComponentRegistrar` registers `<name>` + pool/evictor/metrics; every component (the
-default too) comes from `CamelHttpComponents` so none misses the route planner / Logbook / observation / lbAudit.
+its siblings' pool. `NamedHttpComponentRegistrar` registers **every** component, the default `http` (alias `https`)
+too, as ONE bean each: `CamelHttpComponents.PooledHttpComponent`, which owns its pool (closed by `doStop()`), its
+`IdleConnectionEvictor` (built + started in `doStart()`, stopped before the pool closes — so a component no route
+resolves has no sweep thread) and its gauges (it is the `MeterBinder`). No pool/evictor/metrics beans, no
+`destroyMethod=""`. Don't reintroduce `@Bean`s for the default one: the two copies drifted (2026-11-27). All components
+share `CamelHttpComponents.configure` so none misses the route planner / Logbook / observation / lbAudit.
 Endpoint URI is `<name>:https://<service-id>/...`: TLS is `uri.startsWith("https")`, so `<name>://` would go out as
-plain HTTP — `ExplicitProtocolHttpComponent` refuses it. The `name:https://` form is source behaviour, not documented:
+plain HTTP — a named `PooledHttpComponent` refuses it. The `name:https://` form is source behaviour, not documented:
 `CamelHttpComponentsTest` locks it. Comparison: `docs/camel-http-per-endpoint-pools.md`.
 
 ## Pool metric names and batch-declared pools
@@ -68,8 +72,8 @@ base name for its default pool (`loadBalancedPool`, `healthCheckPool`, `camelHtt
 filter on), `<base>-<name>` for a pool declared in a batch block. Two batch blocks, same shape: a
 `static @Bean` `BeanDefinitionRegistryPostProcessor` reads the names off the `Environment`, binds each block over
 its defaults (`HttpPoolProperties.layered`), resolves collaborators lazily in suppliers.
-- `creed.camel.http-components.<name>` → `NamedHttpComponentRegistrar` (camel component `<name>`, pool, evictor,
-  metrics). Usage + source walkthrough: `docs/camel-http-per-endpoint-pools.md` §6–§10.
+- `creed.camel.http-components.<name>` → `NamedHttpComponentRegistrar` (one `PooledHttpComponent` bean `<name>`
+  owning pool, evictor, metrics; the default `http` is registered the same way). Usage + source walkthrough: `docs/camel-http-per-endpoint-pools.md` §6–§10.
 - `creed.partner.rest-clients.<name>` → `NamedRestClientRegistrar` (`<name>Pool` + `<name>RestClient`, a clone of
   the `@LoadBalanced` `clusterRestClientBuilder` with the audit interceptor innermost). Doc:
   `docs/lb-rest-client-named-pools.md`. **Always `clone()` that builder** — `clusterRestClient` used to append the
@@ -78,13 +82,13 @@ its defaults (`HttpPoolProperties.layered`), resolves collaborators lazily in su
 ## HttpClient pool lifecycle (`HttpPoolProperties`, all three pools)
 
 `loadBalancedPool`, `healthCheckPool` (`creed.partner[.health-check].http.*`) and `camelHttpPool`
-(`creed.camel.http.*`, bound via `Binder` in `CamelConfig`) share one property shape: sizing, four timeouts,
+(`creed.camel.http.*`, bound via `Binder` in `CamelHttpComponents.defaults`) share one property shape: sizing, four timeouts,
 plus `time-to-live` / `validate-after-inactivity` / `keep-alive` / `max-idle-time` / `eviction-interval`.
 Required order: validate (2s) < max-idle ≈ keep-alive (30s) < downstream idle close (Tomcat 60s, or a
 shorter LB/NAT) < TTL (5m). Three traps, all from httpclient5 5.5.2 source (still true in 5.6.4):
 - `HttpClientBuilder.evictIdleConnections()` does nothing with `setConnectionManagerShared(true)` (every
-  client here), so `ManagedHttpClientPool` owns and stops its `IdleConnectionEvictor`, and Camel's pool
-  has a `camelHttpPoolEvictor` bean.
+  client here), so `ManagedHttpClientPool` owns and stops its `IdleConnectionEvictor`, and each camel-http
+  `PooledHttpComponent` owns one.
 - The keep-alive strategy lives on each client, not the pool — any bespoke `HttpClients.custom()` on
   `clusterPool` must set `clusterPool.keepAliveStrategy()`. The camel-http client deliberately uses
   `DefaultConnectionKeepAliveStrategy.INSTANCE` (3m for header-less Tomcat), so `creed.camel.http` has no
@@ -142,7 +146,7 @@ pitfalls, hc5 entity-is-a-one-shot-stream lesson). Summary:
 |---|---|---|---|
 | REST request overall | `SynchronizationAdapter` + `RoutePolicyFactory` | `RestApiAuditRoutePolicyFactory`/`RestApiAuditSynchronization` — attaches once per inbound `servlet:` exchange (idempotent via exchange property), captures method/URI *before* `fetch-*` routes strip `CamelHttp*` headers | `CAMEL-AUDIT GET /camel/api/x status=200 in 27ms` |
 | Every send (`<to>`, multicast/wireTap branch, ProducerTemplate) | `EventNotifier` on `ExchangeSentEvent` | `CamelSendTimingEventNotifier` — skips `direct:` (in-JVM glue, already counted in the outer send) | `*-metrics.log` single-line `camel-send endpoint=... timeMs=...` |
-| Every HTTP network round-trip | hc5 `ExecChainHandler` ×3 on `CamelConfig.httpComponent` | `LogbookHttpExecHandler` (full audit, outermost) → `ObservationExecChainHandler` (Micrometer timer + trace propagation) → `CamelLoadBalancerAuditExecHandler` (innermost — logs the LB-resolved instance, the one thing Logbook/Observation can't see) | Logbook block + `httpcomponents.httpclient.request` + `LB resolved -> instance=...` |
+| Every HTTP network round-trip | hc5 `ExecChainHandler` ×3 via `CamelHttpComponents.configure` | `LogbookHttpExecHandler` (full audit, outermost) → `ObservationExecChainHandler` (Micrometer timer + trace propagation) → `CamelLoadBalancerAuditExecHandler` (innermost — logs the LB-resolved instance, the one thing Logbook/Observation can't see) | Logbook block + `httpcomponents.httpclient.request` + `LB resolved -> instance=...` |
 
 ### The original REST request in every processor (`config/OriginalRequestRoutePolicyFactory`)
 
@@ -256,7 +260,7 @@ Own config file `tutorial/tutorial.yml` (pulled in by `spring.config.import`; im
 the importer, so it only ADDS keys), own pool `tutorialTaskPool`, own docs `docs/camel-tutorial/`
 (README = the guide + the migration change table; decks regenerated by `generators/`, output to
 `decks/`). Mocks the APIs call are Spring MVC at `/mock/*` on this same server over HTTPS (base URL
-`creed.tutorial.remote.base-url`); API-3 goes through CamelConfig's http component, API-7's
+`creed.tutorial.remote.base-url`); API-3 goes through the default camel-http component, API-7's
 `@HttpExchange` client rides `clusterPool` with Logbook + observation. Hand-written
 `tutorial/openapi.yaml` (springdoc cannot see REST DSL) filtered into groups by `x-groups`, served at
 `/openapi/<g>.yaml` and in Swagger UI.
@@ -384,7 +388,7 @@ Two module-specific Boot 4 requirements:
 
 ## hc5 pool metrics / observation deprecation
 
-`CamelConfig`'s pool gauges now come from **`com.creed.metrics.ConnectionPoolMetrics`** (creed-common-metrics), not Micrometer's `PoolingHttpClientConnectionManagerMetricsBinder` — the whole `io.micrometer…httpcomponents.hc5` package is deprecated from Micrometer 1.17 / Boot 4.1, and Apache's replacement emits different meters and only binds via an `HttpClientBuilder`. See [[creed-platform]] for the full reasoning; meter names and tags are unchanged, so the dashboards were not touched.
+The camel-http pools' gauges (`PooledHttpComponent.bindTo`) now come from **`com.creed.metrics.ConnectionPoolMetrics`** (creed-common-metrics), not Micrometer's `PoolingHttpClientConnectionManagerMetricsBinder` — the whole `io.micrometer…httpcomponents.hc5` package is deprecated from Micrometer 1.17 / Boot 4.1, and Apache's replacement emits different meters and only binds via an `HttpClientBuilder`. See [[creed-platform]] for the full reasoning; meter names and tags are unchanged, so the dashboards were not touched.
 
 The request observation is migrated too: `ObservationExecChainHandler` → **`new ObservationClassicExecInterceptor(observationRegistry, ObservingOptions.DEFAULT)`** from `httpclient5-observation` (needs `httpclient5` 5.6.4, pinned in the root pom).
 

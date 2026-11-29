@@ -1,13 +1,17 @@
 package com.creed.simple.config;
 
+import com.creed.simple.config.CamelHttpComponents.PooledHttpComponent;
 import com.creed.simple.lb.LoadBalancerRoutePlanner;
 import io.micrometer.core.instrument.binder.MeterBinder;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
 import org.apache.camel.component.http.HttpComponent;
 import org.apache.camel.component.http.HttpEndpoint;
 import org.apache.camel.spring.SpringCamelContext;
-import org.apache.hc.client5.http.impl.IdleConnectionEvictor;
+import org.apache.hc.client5.http.HttpRoute;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
+import org.apache.hc.core5.http.HttpHost;
+import org.apache.hc.core5.util.Timeout;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.ssl.NoSuchSslBundleException;
 import org.springframework.boot.ssl.SslBundles;
@@ -17,13 +21,15 @@ import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 import org.zalando.logbook.Logbook;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * The registrar's beans as Camel sees them: a Spring-registry Camel context resolves {@code catalog-bulk:https://...}
- * to the dynamically registered component, on the pool bean of the same name.
+ * The registrar's beans as Camel sees them: one {@link PooledHttpComponent} per component - the default {@code http}
+ * (alias {@code https}) and each {@code creed.camel.http-components.<name>} - resolved by a Spring-registry Camel
+ * context, each with its own pool, sweep and gauges.
  */
 class NamedHttpComponentRegistrarTest {
 
@@ -33,11 +39,12 @@ class NamedHttpComponentRegistrarTest {
             .withBean(LoadBalancerRoutePlanner.class,
                     () -> new LoadBalancerRoutePlanner(mock(LoadBalancerClient.class), mock(DiscoveryClient.class)))
             .withBean(ObservationRegistry.class, () -> ObservationRegistry.NOOP)
-            .withBean(Logbook.class, Logbook::create)
-            .withPropertyValues(
-                    "creed.camel.http.max-total=40",
-                    "creed.camel.http-components.catalog-bulk.max-per-route=5",
-                    "creed.camel.http-components.catalog-realtime.max-total=8");
+            .withBean(Logbook.class, Logbook::create);
+
+    private final ApplicationContextRunner withNamed = runner.withPropertyValues(
+            "creed.camel.http.max-total=40",
+            "creed.camel.http-components.catalog-bulk.max-per-route=5",
+            "creed.camel.http-components.catalog-realtime.max-total=8");
 
     private static SslBundles missingBundles() {
         SslBundles bundles = mock(SslBundles.class);
@@ -45,46 +52,100 @@ class NamedHttpComponentRegistrarTest {
         return bundles;
     }
 
+    private static PoolingHttpClientConnectionManager poolOf(HttpComponent component) {
+        return (PoolingHttpClientConnectionManager) component.getClientConnectionManager();
+    }
+
     @Test
-    void eachNamedComponentGetsItsOwnPoolEvictorAndMetrics() {
+    void nothingDeclaredRegistersOnlyTheDefaultUnderBothSchemes() {
         runner.run(context -> {
             assertThat(context).hasNotFailed();
-            for (String name : new String[] {"catalog-bulk", "catalog-realtime"}) {
-                assertThat(context).hasBean(name).hasBean(name + "ConnectionManager")
-                        .hasBean(name + "PoolEvictor").hasBean(name + "PoolMetrics");
-                assertThat(context.getBean(name + "PoolEvictor", IdleConnectionEvictor.class).isRunning()).isTrue();
-                assertThat(context.getBean(name + "PoolMetrics")).isInstanceOf(MeterBinder.class);
-            }
-            PoolingHttpClientConnectionManager bulk = context.getBean("catalog-bulkConnectionManager",
-                    PoolingHttpClientConnectionManager.class);
-            assertThat(bulk.getDefaultMaxPerRoute()).isEqualTo(5);
-            assertThat(bulk.getMaxTotal()).isEqualTo(40);
-            assertThat(context.getBean("catalog-realtimeConnectionManager", PoolingHttpClientConnectionManager.class)
-                    .getMaxTotal()).isEqualTo(8);
+            assertThat(context.getBeansOfType(HttpComponent.class)).containsOnlyKeys("http");
+            assertThat(context.getBean("https")).isSameAs(context.getBean("http"));
         });
     }
 
     @Test
-    void camelFindsTheComponentByItsBeanName() {
+    void theDefaultPoolBindsCreedCamelHttpAndKeepsTheRecordDefaultsForTheRest() {
         runner.run(context -> {
+            PoolingHttpClientConnectionManager pool = poolOf(context.getBean("http", HttpComponent.class));
+            assertThat(pool.getMaxTotal()).isEqualTo(50);
+            assertThat(pool.getDefaultMaxPerRoute()).isEqualTo(20);
+        });
+        runner.withPropertyValues("creed.camel.http.max-total=7", "creed.camel.http.max-per-route=3").run(context -> {
+            PoolingHttpClientConnectionManager pool = poolOf(context.getBean("http", HttpComponent.class));
+            assertThat(pool.getMaxTotal()).isEqualTo(7);
+            assertThat(pool.getDefaultMaxPerRoute()).isEqualTo(3);
+        });
+    }
+
+    @Test
+    void eachNamedComponentGetsItsOwnPoolLayeredOverTheDefaultOne() {
+        withNamed.run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBeansOfType(HttpComponent.class))
+                    .containsOnlyKeys("http", "catalog-bulk", "catalog-realtime");
+            PoolingHttpClientConnectionManager bulk = poolOf(context.getBean("catalog-bulk", HttpComponent.class));
+            assertThat(bulk.getDefaultMaxPerRoute()).isEqualTo(5);
+            assertThat(bulk.getMaxTotal()).isEqualTo(40);
+            assertThat(poolOf(context.getBean("catalog-realtime", HttpComponent.class)).getMaxTotal()).isEqualTo(8);
+            assertThat(bulk).isNotSameAs(poolOf(context.getBean("http", HttpComponent.class)));
+        });
+    }
+
+    @Test
+    void eachComponentPublishesItsGaugesUnderItsOwnTag() {
+        withNamed.run(context -> {
+            SimpleMeterRegistry registry = new SimpleMeterRegistry();
+            context.getBeansOfType(MeterBinder.class).values()
+                    .forEach(binder -> binder.bindTo(registry));
+
+            // the default keeps the base tag the dashboards filter on
+            assertThat(registry.get("httpcomponents.httpclient.pool.total.max").tag("httpclient", "camelHttpPool")
+                    .gauge().value()).isEqualTo(40);
+            assertThat(registry.get("httpcomponents.httpclient.pool.total.max")
+                    .tag("httpclient", "camelHttpPool-catalog-realtime").gauge().value()).isEqualTo(8);
+            assertThat(registry.get("httpcomponents.httpclient.pool.total.max")
+                    .tag("httpclient", "camelHttpPool-catalog-bulk").gauge()).isNotNull();
+        });
+    }
+
+    @Test
+    void camelFindsEveryComponentByItsBeanNameAndOwnsItsSweepAndPool() {
+        withNamed.run(context -> {
+            PooledHttpComponent bulk = context.getBean("catalog-bulk", PooledHttpComponent.class);
+            PooledHttpComponent defaults = context.getBean("http", PooledHttpComponent.class);
+            PoolingHttpClientConnectionManager bulkPool = poolOf(bulk);
+            assertThat(bulk.isEvictorRunning()).as("not started before Camel resolves it").isFalse();
+
             SpringCamelContext camel = new SpringCamelContext(context);
             camel.start();
             try {
                 HttpEndpoint endpoint = camel.getEndpoint(
                         "catalog-bulk:https://catalog-resource/api/catalog/bulk", HttpEndpoint.class);
-                assertThat(endpoint.getComponent()).isSameAs(context.getBean("catalog-bulk", HttpComponent.class));
-                assertThat(endpoint.getClientConnectionManager())
-                        .isSameAs(context.getBean("catalog-bulkConnectionManager"));
+                assertThat(endpoint.getComponent()).isSameAs(bulk);
+                assertThat(endpoint.getClientConnectionManager()).isSameAs(bulkPool);
                 assertThat(endpoint.getHttpUri()).hasScheme("https");
+                assertThat(camel.getEndpoint("https://catalog-resource/api/catalog/items", HttpEndpoint.class)
+                        .getComponent()).isSameAs(defaults);
+                assertThat(bulk.isEvictorRunning()).isTrue();
+                assertThat(defaults.isEvictorRunning()).isTrue();
             } finally {
                 camel.stop();
             }
+
+            assertThat(bulk.isEvictorRunning()).isFalse();
+            // a closed pool refuses every lease ("Connection pool shut down")
+            assertThatThrownBy(() -> bulkPool.lease("test", new HttpRoute(new HttpHost("localhost", 1)),
+                    Timeout.ofSeconds(1), null)).isInstanceOf(IllegalStateException.class);
         });
     }
 
     @Test
-    void nothingDeclaredRegistersNothing() {
-        new ApplicationContextRunner().withBean(NamedHttpComponentRegistrar.class)
-                .run(context -> assertThat(context.getBeansOfType(HttpComponent.class)).isEmpty());
+    void aComponentNameAlreadyTakenByAnotherBeanIsRefused() {
+        runner.withPropertyValues("creed.camel.http-components.catalog-bulk.max-total=5")
+                .withBean("catalog-bulk", String.class, () -> "taken")
+                .run(context -> assertThat(context).hasFailed()
+                        .getFailure().hasStackTraceContaining("camel-http component 'catalog-bulk': a bean of that name already exists"));
     }
 }

@@ -345,7 +345,7 @@ public class PoolLeasedOnlyTurboFilter extends TurboFilter {
   （`HttpServiceClientConfig`）和 `cookieRelayRequestFactory` 两个自建 client，都要接
   `clusterPool.keepAliveStrategy()`。
 - **camel-http 的 `connectionTimeToLive` 组件参数不是这里的 TTL**。它只作用于 camel-http 自己创建的池，
-  而 `camelHttpConnectionManager` 是外部传进去的。TTL 要配在 `ConnectionConfig` 上。
+  而 camel-http 组件的池是外部传进去的。TTL 要配在 `ConnectionConfig` 上。
 
 另外，`IdleConnectionEvictor` 的线程用 `catch (Exception ignore)` 吞掉异常，**出错就静默退出**。
 `closeExpired()`/`closeIdle()` 在池已关闭时直接 return，正常不会抛，所以可以接受；排查时先确认
@@ -374,8 +374,9 @@ evictor 的归属：
 
 - `clusterPool` / `healthCheckPool`：`RestClientSuppliers.pool(...)` 创建并启动，
   `ManagedHttpClientPool.close()` 先停 evictor 再关池。
-- `camelHttpPool`：单独的 `camelHttpPoolEvictor` bean（`initMethod="start"`, `destroyMethod="shutdown"`）。
-  池由 `HttpComponent.doStop()` 关闭，早于 Spring 销毁这个 bean；池关闭后清理调用是空操作，所以这个顺序没问题。
+- `camelHttpPool`（以及每个 `camelHttpPool-<name>`）：evictor 归组件 `PooledHttpComponent` 所有，组件
+  `doStart()` 时新建并启动，`doStop()` 时先停 evictor 再由 `HttpComponent.doStop()` 关池。没有路由用到的组件不会被
+  Camel 启动，也就没有 evictor（它也没有连接）。
 - camel 池的 client **直接用 `DefaultConnectionKeepAliveStrategy.INSTANCE`**（即 HttpClient 默认策略，Tomcat
   不发头时按 3 分钟算），`creed.camel.http` 下没有 `keep-alive` 项。空闲连接的上限由 evictor 的
   `max-idle-time` 保证：空闲超过 30s 的连接最晚在下一轮扫描（5s）被关掉，最长约 35s，仍然小于 Tomcat 的 60s。
@@ -400,6 +401,6 @@ evictor 的归属：
 
   空闲连接在 30–36s 之间被关掉，即 30s 阈值加一个 5s 扫描周期。改之前要大约 3 分钟。
 - 单测：`RestClientSuppliersTest`（keep-alive 上限的两个方向、evictor 随池启停）和
-  `CamelConfigHttpPoolTest`（`creed.camel.http.*` 绑定和默认值、evictor 启停）。
+  `NamedHttpComponentRegistrarTest`（`creed.camel.http.*` 绑定和默认值、evictor 随 Camel 启停）。
 - 想看每条连接的关闭和重建：把 `org.apache.hc.client5.http.impl.io` 调到 DEBUG（同时注意 §6 的 TurboFilter
   只放行 "endpoint leased" 那一行，看生命周期时要临时去掉）。

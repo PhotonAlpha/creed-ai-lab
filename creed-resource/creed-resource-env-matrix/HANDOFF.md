@@ -139,6 +139,22 @@ curl on the `dev` profile.
 - Type-use `@Valid` on a nested type must be written `Outer.@Valid Inner` —
   `@Valid Outer.Inner` is a compile error that surfaces as a wall of Lombok `cannot find symbol: log`.
 
+### JSON Schema validation (`POST /json-schema/validate`, 2026-11-27)
+
+Backend of the frontend's `/json-schema` page — the page's **only** server step (OpenAPI parsing, conversion,
+samples and inference run in the browser). `JsonSchemaController` → `JsonSchemaValidationService`, networknt
+`json-schema-validator` **3.0.9** (the Jackson 3 line; pinned in this pom, not BOM-managed). Request
+`{schema, json, formatAssertions?, defaultDialect?}`, both documents as text. **109 tests pass** (18 new:
+`JsonSchemaValidationServiceTest` 14, `JsonSchemaControllerTest` 4). Exercised live through the Vite proxy with
+every body of the page's example OpenAPI (3.0 and 3.1): generated samples valid, broken ones caught.
+
+- Outcomes: `200 {valid, dialect, formatAssertions, errors[{path, keyword, message, schemaPath, schemaLocation, line?, column?}]}`
+  — `json` that is not JSON is `valid:false` with one `syntax` error (line/column); **`422 invalid_schema`** when the schema
+  is unusable; `400 validation_failed` naming `schema` / `json` (over `env-matrix.json-schema.max-chars`, default 2 000 000,
+  `CREED_ENV_MATRIX_JSON_SCHEMA_MAX_CHARS`) or `defaultDialect`.
+- `path` is a JSON Pointer (`PathType.JSON_POINTER`); the validator's `"<path>: "` message prefix is stripped.
+- Format assertions default **on** (2019-09+ treat `format` as an annotation otherwise).
+
 ## Landmines
 
 - **A topology node is a slice, not an app system.** `env_app_link` keyed a connection on
@@ -183,6 +199,25 @@ curl on the `dev` profile.
   complete, unfiltered set — a filtered subset deletes everything the filter hid.
 - Conflicts are **reported, never rejected**; only duplicate identities give 409.
 - The `note` column carries the seeded-conflict explanations — don't bulk-clear it.
+
+- **A new `SchemaRegistry` per request, never a shared one.** The registry caches schemas by `$id`: a shared one would
+  answer with the first schema ever posted under an id, however the user edited it since, and grow without bound.
+- **`preloadSchema` does not resolve in-document refs.** `#/$defs/Missing` only throws when an instance reaches it, so a
+  typo in a branch the sample skips came back "valid". `requireLocalRefsResolve` walks the schema first (nearest `$id` /
+  `id` is the base; `default` / `examples` / `const` / `enum` are data and not walked) and lists every broken ref in one 422.
+- **The classpath loader is on by default** (remote fetching is off): `$ref: "classpath:application.yml"` would read this
+  app's classpath. The schema loader's `allow` admits only `json-schema.org` IRIs — the meta-schemas, which the validator
+  maps onto its bundled copies. `allow` runs before that mapping, so it must let them through.
+- **`resources` (2026-11-28)**: optional `{iri: schemaText}` on `POST /json-schema/validate` — the documents the schema
+  `$ref`s (the page's generated `base.json`). Handed to the validator by IRI (`SchemaRegistry.Builder.schemas(map)`);
+  `allow` admits the meta-schemas **and exactly those IRIs**, so the classpath loader stays shut (`classpath:`, other
+  hosts, an IRI not sent → 422). Each must be an absolute IRI without fragment (else 400 `resources`), ≤ 20 of them, each
+  within `max-chars`, JSON, its own `#/...` refs resolving (a broken one is a 422 naming its IRI). Nothing is stored:
+  an earlier same-day version kept `resources/schema/common/base.json` + `GET /json-schema/base`, removed on request.
+  23 JSON-schema tests pass.
+- **Duplicate keys**: networknt's own mapper rebuilt with `STRICT_DUPLICATE_DETECTION`; Jackson otherwise keeps the last.
+- **readOnly / writeOnly are not handled here** — the validator's mode only flags presence, ignores `required`, and starts at
+  draft-07. The page projects the schema per direction before sending it.
 
 ## Open items
 

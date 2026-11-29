@@ -13,7 +13,7 @@ Java **21** source/target, built with **JDK 25** · Spring Boot **4.1.1** (Sprin
 Jakarta EE 11, Tomcat 11) · Spring Cloud **2025.1.3** · **Jackson 3** (`tools.jackson.*`; annotations stay
 `com.fasterxml.jackson.annotation`) · Camel 4.23.0 (simple-metrics only) · Logbook 4.2.0 (simple-metrics; veracode's Jira client; lb-health's probes, Splunk style) · resilience4j 2.3.0 (lb-health; Spring Cloud BOM, via `spring-cloud-starter-circuitbreaker-resilience4j`)
 · JasperReports 6.21.3 (jasper-report only) · JXLS 3.0.0 (veracode report templates)
-· RefactoringMiner 3.1.6 + JGit 6.10 + JDT 3.39 + Thymeleaf (migration-risk only; 3.1.x is Java 23 bytecode → run on JDK 25) · httpclient5 5.6.4 (Boot-managed)
+· RefactoringMiner 3.1.6 + JGit 6.10 + JDT 3.39 + Thymeleaf (migration-risk only; 3.1.x is Java 23 bytecode → run on JDK 25) · httpclient5 5.6.4 (Boot-managed) · json-schema-validator 3.0.9 (env-matrix; the Jackson 3 line)
 · Maven 3.9.16, local repo **`/Users/ethan/Desktop/workspace/repos`**
 (not `~/.m2`) · frontend React 19 + TS + Vite 8 + **antd 5** + Ant Design Pro 2 + AntV G6 5 ·
 PostgreSQL on the `creed-artifactory-db` container (env-matrix and migration-risk — the latter also MySQL 8 via its `mysql` profile; veracode's report templates: an H2 file under `data/veracode/`, PostgreSQL with profile `postgres`; everything else is in-memory).

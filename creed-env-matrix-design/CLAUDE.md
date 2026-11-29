@@ -80,7 +80,10 @@ endpoint 的切面，这个缺口正是本工具要暴露的。
 │   │   ├── Aes          # AES 加解密（/aes）
 │   │   ├── Veracode     # Veracode 报告分析（/veracode，后端 creed-resource-veracode）
 │   │   ├── MigrationRisk # 迁移同步风险（/migration-risk，后端 creed-resource-migration-risk）
-│   │   └── Ccrg         # CCRG 比较工具（/ccrg/*，迁移自 ccrg-tool-ui，后端 ccrg-tool-starter）
+│   │   ├── Ccrg         # CCRG 比较工具（/ccrg/*，迁移自 ccrg-tool-ui，后端 ccrg-tool-starter）
+│   │   └── JsonSchema   # JSON Schema 工具（/json-schema，校验在 creed-resource-env-matrix）
+│   ├── common/
+│   │   └── jsonSchema/  # JSON Schema 通用代码：版本、JSON Pointer、子 schema 遍历、版本转换（生成与校验共用）
 │   └── api/             # 前端 API 封装
 ├── server/
 │   ├── index.(js|ts)    # mock API 服务
@@ -275,6 +278,31 @@ endpoint 的切面，这个缺口正是本工具要暴露的。
 - 批量导出与跨项目比较共用 `pages/Ccrg/Comparison`（`mode`），差异见 `model.ts`。跨项目比较（2026-11-20，按需求）不在来源之间复制 / 锁定项目、发布目录、国家、应用，可自由比较 SG 与 CN；「生成 HTML 报告」走 `POST /api/prompt/generative/crossover` 发布 Confluence 页面（与生成报告同一流程），zip 下载另有按钮。生成报告（`/ccrg/report`）同样有「下载 HTML（zip）」（`POST /api/prompt/generative/download`，服务端按 instance matrix 展开组合后复用批量导出的 zip）和发布后的链接弹框。各页面保存的表单使用各自的 localStorage 键。
 - 详细说明见 `README.md` / `README.zh-CN.md` 的「CCRG 比较工具」一节。
 
+### 5.9 JSON Schema 工具（`/json-schema`）
+- 开发阶段使用：`openapi.yaml` → JSON Schema → 样例 JSON；JSON → JSON Schema；校验 JSON 是否符合 schema。
+- **只有校验在后端**（`POST /api/env-matrix/json-schema/validate`，`creed-resource-env-matrix`，networknt `json-schema-validator` 3.x）；
+  解析 OpenAPI、转换、生成样例、推断 schema 都在浏览器中完成。前端不再装第二个校验器（Monaco 的 JSON 服务只做语法检查）。
+- OpenAPI 3.0 → draft-04（`nullable`、`example`、OpenAPI 专有 format 的转换），3.1 原样（= 2020-12）；Swagger 2.0 拒绝。
+  组件 schema 复制到 `$defs` / `definitions` 并保留引用（递归模型可用）。请求方向去掉 `readOnly` 属性、响应方向去掉 `writeOnly` 属性
+  （`properties` 与 `required` 一起），由前端完成。规则见 `README.md` / `README.zh-CN.md` 的「JSON Schema 工具」一节，改动时同步。
+- 校验：版本取 `$schema`，否则用页面选择（默认 2020-12）；format 断言默认开启；JSON 语法错误（含重复键）判为不合法并给出行列；
+  schema 不可用（含任何一处无法解析的本文档 `$ref`）为 422；外部 `$ref` 只能指向请求 `resources` 中随附的文档，其他一概不加载。mock 返回 501。
+- **公共部分**（JSON → Schema 标签页，`pages/JsonSchema/common.ts`）：多份报文共有的外层结构（`serviceRequestHeader.requesterContext`、
+  `serviceRequestBody.profile.customerInfo`）不在每个 schema 里重复。三种来源：粘贴「通用 JSON」（叶子对象 + 可选外层对象成为 `$defs` 条目）、
+  顶层数组多份样例里**识别出的候选**（同名且字段相似度 ≥ 0.6、出现在 ≥ 2 份样例）。通用 JSON 有两种输出：放进本 schema 的 `$defs`，
+  或**放进单独的 base.json**：结果形如 `{ $schema, $id, allOf: [{ $ref: "common/base.json#/$defs/Envelope" }, { 报文多出的属性 + required }] }`，
+  base.json 作为第二份输出显示。`$id` 与路径是可编辑的示例值，**不从后端读取、后端也不存储**；校验时页面把 base.json 放进请求的
+  `resources`（按其 `$id`）一起发送。改动时同步 README。
+- **字段规则**（`pages/JsonSchema/fields.ts`）：必填字符串默认加 `minLength: 1`（可选「也不能只有空格」= `pattern: "\\S"`），
+  **可选字段出现时允许为空**（按需求）；字段表按路径覆盖必填 / 不能为空 / 可为 null，可粘贴字段清单（`路径<Tab>Y/N`）。
+  规则先作用于通用 JSON 的整体推断结果再切出公共部分，所以 base.json 里同样带约束。
+- 多份样例（顶层数组）交给校验时**逐份校验**；目标版本非 2020-12 时 base.json 一起转换、`$ref` 改为 `#/definitions/…`；
+  候选按应用字段规则后的 schema 切出，约束不一致的节点不替换（`common.ts` 的 `CONSTRAINTS`）。
+- 两个生成标签页有「目标版本」下拉框：按关键字转换（不只改 `$schema`），降级丢失的关键字逐条列出；样例与版本无关。
+- 通用部分（版本列表与 URI、JSON Pointer、子 schema 遍历、版本转换）在 `src/common/jsonSchema/`，生成与校验都从这里引用，不要在页面里再写一份。
+  测试：`npm run test:json-schema`（node:test，无需额外依赖）。
+- Monaco 本地打包（不走 CDN），页面懒加载；编辑内容存 sessionStorage。
+
 ## 6. 命令
 
 ```bash
@@ -285,6 +313,7 @@ npm run dev:mock                                   # 让 UI（含 Splunk）全�
 VITE_API_TARGET=http://localhost:3001 npm run dev  # 让 UI 连 dev profile（Splunk 仍走 :3002 的 BFF）
 npm run bff                                        # BFF（:3002）：dist/ + Splunk + /api 代理
 npm run test:server                                # Splunk 会话代理的 node:test 测试
+npm run test:json-schema                           # JSON Schema 工具的 node:test 测试（通用代码 + 生成器）
 npm run build && npm run package:bff              # 部署包 release/env-matrix-bff/（详见 DEPLOY.zh-CN.md）
 ```
 
