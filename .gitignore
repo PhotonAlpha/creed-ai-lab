@@ -24,3 +24,4 @@ ccrg-tool-ui
 
 # creed-resource-veracode report templates (H2 file, under whichever working directory ran it)
 **/data/veracode/
+creed-env-matrix-design/package-lock.json
