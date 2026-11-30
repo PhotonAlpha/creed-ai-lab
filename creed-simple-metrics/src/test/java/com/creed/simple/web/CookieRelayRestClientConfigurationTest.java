@@ -1,5 +1,6 @@
 package com.creed.simple.web;
 
+import com.creed.simple.lb.ClientTlsPolicy;
 import com.creed.simple.lb.HttpPoolProperties;
 import com.creed.simple.lb.ManagedHttpClientPool;
 import com.creed.simple.lb.PartnerProps;
@@ -35,7 +36,7 @@ class CookieRelayRestClientConfigurationTest {
         when(bundles.getBundle("creed-partner-client"))
                 .thenThrow(new NoSuchSslBundleException("creed-partner-client", "missing"));
         return RestClientSuppliers.pool(
-                bundles, "creed-partner-client", HttpPoolProperties.of(5, 5, T, T, T, T), "test");
+                bundles, "creed-partner-client", ClientTlsPolicy.STRICT, HttpPoolProperties.of(5, 5, T, T, T, T), "test");
     }
 
     private static PartnerProps props() {

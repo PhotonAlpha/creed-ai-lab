@@ -20,6 +20,12 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Current state
 
+- 2026-11-30: **Outbound TLS is strict unless profile `sit`** (asked for). Every pool (`clusterPool`, `healthCheckPool`,
+  `creed.partner.rest-clients.*`, every camel-http component) gets its TLS strategy from a `ClientTlsPolicy`, resolved
+  with `ClientTlsPolicy.resolve(ObjectProvider)`: no bean → `ClientTlsPolicy.STRICT` (`bundle.createSslContext()` =
+  client cert + the bundle's truststore, `DefaultHostnameVerifier`). The only bean is `SitRelaxedTlsConfiguration`'s,
+  `@Profile("sit & !prod")`: the former hard-coded behaviour (key material + `TrustSelfSignedStrategy` +
+  `NoopHostnameVerifier`), WARN at startup. `ClientTlsPolicyTest`.
 - 2026-11-29: **Circuit breaker on every camel-http component** — `CircuitBreakerExecHandler` before RETRY, one
   resilience4j breaker per component x cluster (`<component>-<service-id>`, e.g. `http-catalog-resource`), failure =
   exception or 5xx, open = `CallNotPermittedException` before anything is sent (route answers 500 like any connection
@@ -162,6 +168,11 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Landmines
 
+- **Strict TLS checks the resolved instance's host name against the SAN**: `LoadBalancerRoutePlanner` builds the route
+  from the chosen instance, so it is `localhost` here, not the service-id. `CA-Generation.sh` signs
+  `DNS:<name>,DNS:localhost` only - an environment whose instances register by IP or another host name fails the
+  handshake outside `sit`. Fix the certificate (or the registry), not the policy. Don't add a `@Profile("!sit")` strict
+  bean either: strict is the `ObjectProvider` fallback on purpose, so a missing/typo'd profile can never go relaxed.
 - **resilience4j-spring-boot3 2.3.0 binds no meters on Boot 4**: its `CircuitBreakerMetricsAutoConfiguration` orders
   itself after Boot 3's `MetricsAutoConfiguration` (moved in Boot 4), sorts first and its
   `@ConditionalOnBean(MeterRegistry)` fails silently. `CircuitBreakerMetricsConfiguration` binds
@@ -269,9 +280,5 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   (the Spring MVC variant of `/camel/api/*`) presumably has nothing behind it now — not checked.
 - Route-level Prometheus timers are gone with `camel-observation-starter` — an accepted, documented
   tradeoff, not a bug, but still an observability gap if anyone wants per-route latency.
-- `RestClientSuppliersTest.connectionManagerWithBundleInstallsBundleTlsMaterial` and
-  `LoadBalancedRestClientConfigurationTest.clusterPoolUsesTheResolvedMtlsBundle` fail on `master-spring-boot-3`
-  (pre-existing): they stub `SslBundle.createSslContext()`, but `RestClientSuppliers` now builds the
-  context from `getStores()`/`getKey()` — the mock returns `null` for `getKey()`.
 - The static discovery registry here duplicates the ones in `creed-gateway-partner` and
   `creed-config-server`; three copies will drift.

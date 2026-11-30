@@ -28,7 +28,7 @@ class LoadBalancedRestTemplateConfigurationTest {
     private final LoadBalancedRestTemplateConfiguration config = new LoadBalancedRestTemplateConfiguration();
 
     private static ManagedHttpClientPool poolWith(ClientHttpRequestFactory factory) {
-        PoolingHttpClientConnectionManager cm = RestClientSuppliers.connectionManagerFrom(null, P);
+        PoolingHttpClientConnectionManager cm = RestClientSuppliers.connectionManagerFrom(null, ClientTlsPolicy.STRICT, P);
         return poolOf(cm, factory, "test");
     }
 

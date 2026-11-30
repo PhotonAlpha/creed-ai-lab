@@ -10,8 +10,6 @@ import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
-import org.apache.hc.client5.http.ssl.*;
-import org.apache.hc.core5.ssl.SSLContexts;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 import org.slf4j.Logger;
@@ -19,14 +17,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.boot.ssl.NoSuchSslBundleException;
 import org.springframework.boot.ssl.SslBundle;
 import org.springframework.boot.ssl.SslBundles;
-import org.springframework.boot.ssl.SslStoreBundle;
 import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 
-import javax.net.ssl.SSLContext;
-import java.security.KeyManagementException;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
-import java.security.UnrecoverableKeyException;
 import java.time.Duration;
 
 @UtilityClass
@@ -39,12 +31,13 @@ public final class RestClientSuppliers {
      * pool metrics) from a {@link HttpPoolProperties} block and the shared mTLS bundle name. This is the
      * single-call template that collapses the former connection-manager / request-factory / meter-binder
      * bean trio into one self-managing bean. The evictor is started here and stopped by
-     * {@link ManagedHttpClientPool#close()}.
+     * {@link ManagedHttpClientPool#close()}. {@code tlsPolicy} decides trust and host name checking - pass
+     * {@link ClientTlsPolicy#resolve}'s result, never a policy picked by hand.
      */
-    public static ManagedHttpClientPool pool(
-            SslBundles sslBundles, String bundleName, HttpPoolProperties props, String metricsName) {
+    public static ManagedHttpClientPool pool(SslBundles sslBundles, String bundleName, ClientTlsPolicy tlsPolicy,
+                                             HttpPoolProperties props, String metricsName) {
         PoolingHttpClientConnectionManager connectionManager =
-                connectionManagerFrom(resolveClientBundleOrNull(sslBundles, bundleName), props);
+                connectionManagerFrom(resolveClientBundleOrNull(sslBundles, bundleName), tlsPolicy, props);
         ConnectionKeepAliveStrategy keepAliveStrategy = keepAliveStrategy(props.keepAlive());
         // Not wrapped in BufferingClientHttpRequestFactory: nothing reads a response body twice (the audit
         // interceptor reads status and URI only, callers read the body once), and the request body is already
@@ -75,13 +68,14 @@ public final class RestClientSuppliers {
 
     /**
      * Builds a pooled connection manager. When {@code bundle} is non-null the pool carries the bundle's
-     * mTLS material (client cert + CA truststore); when it is {@code null} no custom TLS strategy is
-     * installed, so HttpClient falls back to the JVM system-default SSLContext — the degraded, non-mTLS
-     * mode used when the client SSL bundle could not be loaded at startup. Downstream HTTPS calls to the
-     * Creed-CA-signed resource servers will then fail the handshake at runtime.
+     * mTLS material through {@code tlsPolicy} ({@link ClientTlsPolicy#STRICT} unless profile {@code sit} registered
+     * the relaxed one); when it is {@code null} no custom TLS strategy is installed, so HttpClient falls back to the
+     * JVM system-default SSLContext — the degraded, non-mTLS mode used when the client SSL bundle could not be
+     * loaded at startup. Downstream HTTPS calls to the Creed-CA-signed resource servers will then fail the
+     * handshake at runtime.
      */
     public static PoolingHttpClientConnectionManager connectionManagerFrom(
-            SslBundle bundle, HttpPoolProperties props) {
+            SslBundle bundle, ClientTlsPolicy tlsPolicy, HttpPoolProperties props) {
         ConnectionConfig connectionConfig = ConnectionConfig.custom()
                 .setConnectTimeout(Timeout.ofMilliseconds(props.connectTimeout().toMillis()))
                 .setSocketTimeout(Timeout.ofMilliseconds(props.socketTimeout().toMillis()))
@@ -95,26 +89,7 @@ public final class RestClientSuppliers {
                 .setDefaultConnectionConfig(connectionConfig);
 
         if (bundle != null) {
-            //解决无法创建自定义SSL Context的问题
-            SslStoreBundle stores = bundle.getStores();
-            String pw = bundle.getKey().getPassword();
-            char[] keyPw = pw != null ? pw.toCharArray() : new char[0];
-            try {
-                SSLContext ctx = SSLContexts.custom()
-                        .loadKeyMaterial(stores.getKeyStore(), keyPw)
-//                        .loadTrustMaterial(stores.getTrustStore(), null)
-                        .loadTrustMaterial(TrustSelfSignedStrategy.INSTANCE)
-                        .build();
-                TlsSocketStrategy tlsSocketStrategy = ClientTlsStrategyBuilder.create()
-                        .setSslContext(ctx)
-                        .setHostVerificationPolicy(HostnameVerificationPolicy.CLIENT)
-                        .setHostnameVerifier(NoopHostnameVerifier.INSTANCE)
-                        .buildClassic();
-                builder.setTlsSocketStrategy(tlsSocketStrategy);
-            } catch (NoSuchAlgorithmException | KeyManagementException | KeyStoreException |
-                     UnrecoverableKeyException e) {
-                throw new IllegalStateException("Cannot initialize SSL context" + e.getMessage(), e);
-            }
+            builder.setTlsSocketStrategy(tlsPolicy.tlsStrategy(bundle));
         } else {
             log.warn("SslBundle is not available, mTLS will be disabled.");
         }

@@ -1,6 +1,7 @@
 package com.creed.simple.config;
 
 import com.creed.simple.config.CamelHttpComponents.PooledHttpComponent;
+import com.creed.simple.lb.ClientTlsPolicy;
 import com.creed.simple.lb.HttpPoolProperties;
 import com.creed.simple.lb.LoadBalancerRoutePlanner;
 import com.creed.simple.lb.RestClientSuppliers;
@@ -88,7 +89,8 @@ public class NamedHttpComponentRegistrar
     private PooledHttpComponent create(String name, boolean named, HttpPoolProperties props) {
         PoolingHttpClientConnectionManager pool = RestClientSuppliers.connectionManagerFrom(
                 RestClientSuppliers.resolveClientBundleOrNull(beanFactory.getBean(SslBundles.class),
-                        environment.getProperty(CLIENT_BUNDLE, CLIENT_BUNDLE_DEFAULT)), props);
+                        environment.getProperty(CLIENT_BUNDLE, CLIENT_BUNDLE_DEFAULT)),
+                ClientTlsPolicy.resolve(beanFactory.getBeanProvider(ClientTlsPolicy.class)), props);
         CamelHttpComponents.Shared shared = shared();
         if (CamelHttpComponents.circuitBreakerEnabled(environment, named ? name : null)) {
             shared = shared.withCircuitBreakers(beanFactory.getBean(CircuitBreakerRegistry.class));

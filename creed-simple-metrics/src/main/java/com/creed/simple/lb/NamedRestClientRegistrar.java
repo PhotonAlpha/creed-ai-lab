@@ -92,6 +92,7 @@ public class NamedRestClientRegistrar
             define(registry, pool, ManagedHttpClientPool.class, () -> RestClientSuppliers.pool(
                     beanFactory.getBean(SslBundles.class),
                     environment.getProperty("creed.partner.client-bundle", "creed-partner-server"),
+                    ClientTlsPolicy.resolve(beanFactory.getBeanProvider(ClientTlsPolicy.class)),
                     props, PoolMetricNames.of(PoolMetricNames.LOAD_BALANCED, name)), "close");
             define(registry, client, RestClient.class, () ->
                     // clone(): the shared @LoadBalanced builder must not collect every client's settings

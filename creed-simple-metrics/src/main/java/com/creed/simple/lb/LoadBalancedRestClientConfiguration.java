@@ -3,6 +3,7 @@ package com.creed.simple.lb;
 import com.creed.simple.lb.config.PartnerLoadBalancerConfiguration;
 import com.creed.simple.lb.config.PaymentStickyLoadBalancerConfiguration;
 import io.micrometer.observation.ObservationRegistry;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.ssl.SslBundles;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
@@ -30,7 +31,8 @@ import org.springframework.web.client.RestClient;
  * {@code @Qualifier} strings — or, for more of the same kind, one {@code creed.partner.rest-clients.<name>}
  * block ({@link NamedRestClientRegistrar}). Metric names are never typed here: {@link PoolMetricNames}.
  * The pools carry the mTLS material (client cert + CA truststore) from the
- * SSL bundle {@code creed.partner.client-bundle}, so the resource servers' self-signed HTTPS is accepted.
+ * SSL bundle {@code creed.partner.client-bundle}; trust and host-name checking come from {@link ClientTlsPolicy}
+ * (strict unless profile {@code sit}).
  */
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(PartnerProps.class)
@@ -45,16 +47,19 @@ public class LoadBalancedRestClientConfiguration {
 
     /** Business/cluster stack: the larger pool + request factory + {@code loadBalancedPool} metrics. */
     @Bean(destroyMethod = "close")
-    ManagedHttpClientPool clusterPool(SslBundles sslBundles, PartnerProps props) {
-        return RestClientSuppliers.pool(sslBundles, props.clientBundle(), props.http(),
+    ManagedHttpClientPool clusterPool(SslBundles sslBundles, PartnerProps props,
+                                      ObjectProvider<ClientTlsPolicy> tlsPolicy) {
+        return RestClientSuppliers.pool(sslBundles, props.clientBundle(), ClientTlsPolicy.resolve(tlsPolicy),
+                props.http(),
                 PoolMetricNames.of(PoolMetricNames.LOAD_BALANCED));
     }
 
     /** Health-check stack: the smaller/tighter pool + request factory + {@code healthCheckPool} metrics. */
     @Bean(destroyMethod = "close")
-    ManagedHttpClientPool healthCheckPool(SslBundles sslBundles, PartnerProps props) {
+    ManagedHttpClientPool healthCheckPool(SslBundles sslBundles, PartnerProps props,
+                                          ObjectProvider<ClientTlsPolicy> tlsPolicy) {
         return RestClientSuppliers.pool(
-                sslBundles, props.clientBundle(), props.healthCheck().http(),
+                sslBundles, props.clientBundle(), ClientTlsPolicy.resolve(tlsPolicy), props.healthCheck().http(),
                 PoolMetricNames.of(PoolMetricNames.HEALTH_CHECK));
     }
 

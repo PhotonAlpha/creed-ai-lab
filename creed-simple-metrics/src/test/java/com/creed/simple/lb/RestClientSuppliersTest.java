@@ -33,7 +33,7 @@ class RestClientSuppliersTest {
     void connectionManagerWithNullBundleSkipsCustomTlsStrategy() {
         // The null-bundle path is the agreed degraded mode: no custom TLS strategy installed.
         PoolingHttpClientConnectionManager cm =
-                RestClientSuppliers.connectionManagerFrom(null, HttpPoolProperties.of(50, 20, T, T, T, T));
+                RestClientSuppliers.connectionManagerFrom(null, ClientTlsPolicy.STRICT, HttpPoolProperties.of(50, 20, T, T, T, T));
 
         assertThat(cm).isNotNull();
         assertThat(cm.getMaxTotal()).isEqualTo(50);
@@ -47,7 +47,7 @@ class RestClientSuppliersTest {
         when(bundle.createSslContext()).thenReturn(SSLContext.getDefault());
 
         PoolingHttpClientConnectionManager cm =
-                RestClientSuppliers.connectionManagerFrom(bundle, HttpPoolProperties.of(10, 5, T, T, T, T));
+                RestClientSuppliers.connectionManagerFrom(bundle, ClientTlsPolicy.STRICT, HttpPoolProperties.of(10, 5, T, T, T, T));
 
         assertThat(cm).isNotNull();
         assertThat(cm.getMaxTotal()).isEqualTo(10);
@@ -60,14 +60,14 @@ class RestClientSuppliersTest {
     @Test
     void nullBundleNeverTouchesTheBundle() {
         SslBundle bundle = mock(SslBundle.class);
-        RestClientSuppliers.connectionManagerFrom(null, HttpPoolProperties.of(1, 1, T, T, T, T)).close();
+        RestClientSuppliers.connectionManagerFrom(null, ClientTlsPolicy.STRICT, HttpPoolProperties.of(1, 1, T, T, T, T)).close();
         verify(bundle, never()).createSslContext();
     }
 
     @Test
     void requestFactoryWrapsTheConnectionManager() {
         PoolingHttpClientConnectionManager cm =
-                RestClientSuppliers.connectionManagerFrom(null, HttpPoolProperties.of(5, 5, T, T, T, T));
+                RestClientSuppliers.connectionManagerFrom(null, ClientTlsPolicy.STRICT, HttpPoolProperties.of(5, 5, T, T, T, T));
 
         HttpComponentsClientHttpRequestFactory factory =
                 RestClientSuppliers.requestFactoryFrom(cm, RestClientSuppliers.keepAliveStrategy(T),
@@ -107,7 +107,7 @@ class RestClientSuppliersTest {
         when(bundles.getBundle("missing")).thenThrow(new NoSuchSslBundleException("missing", "test"));
 
         ManagedHttpClientPool pool = RestClientSuppliers.pool(
-                bundles, "missing", HttpPoolProperties.of(5, 5, T, T, T, T), "test");
+                bundles, "missing", ClientTlsPolicy.STRICT, HttpPoolProperties.of(5, 5, T, T, T, T), "test");
         assertThat(pool.evictorRunning()).isTrue();
         assertThat(pool.keepAliveStrategy()).isNotNull();
 

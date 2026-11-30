@@ -393,6 +393,13 @@ outbound `creed-partner-client` tolerant/degrades-to-plain-HTTP), registered **p
 recovery at startup instead of on first handshake. See [[creed-platform]] for the shared PKI/bundle
 conventions and the `TomcatHttpsConfiguration` pattern (present here too).
 
+**Outbound trust is a pluggable `lb/ClientTlsPolicy`, strict by default** (2026-11-30, asked for). Every pool builder
+in `RestClientSuppliers` takes one; callers pass `ClientTlsPolicy.resolve(ObjectProvider)` (registrars:
+`beanFactory.getBeanProvider(ClientTlsPolicy.class)`), which falls back to `ClientTlsPolicy.STRICT` (bundle's own
+`createSslContext()` + `DefaultHostnameVerifier`, checked against the LB-resolved instance host). The relaxed policy
+(self-signed trust + `NoopHostnameVerifier`) is a bean only under `@Profile("sit & !prod")`
+(`SitRelaxedTlsConfiguration`). Keep strict as the *fallback*, not as a `!sit` bean: absence must mean strict.
+
 ## Spring Boot 4 note
 
 Runs on Camel **4.23.0** (built against Boot 4.1.1) — the classic `<camelContext>` Spring XML DSL still works (31 routes, 11 rest-dsl, verified starting on Boot 4). Camel's BOM manages no `org.springframework.*` artifact, so Boot's BOM wins on Spring versions.
