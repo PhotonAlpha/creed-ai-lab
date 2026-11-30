@@ -90,7 +90,7 @@ public class NamedHttpComponentRegistrar
         PoolingHttpClientConnectionManager pool = RestClientSuppliers.connectionManagerFrom(
                 RestClientSuppliers.resolveClientBundleOrNull(beanFactory.getBean(SslBundles.class),
                         environment.getProperty(CLIENT_BUNDLE, CLIENT_BUNDLE_DEFAULT)),
-                ClientTlsPolicy.resolve(beanFactory.getBeanProvider(ClientTlsPolicy.class)), props);
+                ClientTlsPolicy.resolve(beanFactory), props);
         CamelHttpComponents.Shared shared = shared();
         if (CamelHttpComponents.circuitBreakerEnabled(environment, named ? name : null)) {
             shared = shared.withCircuitBreakers(beanFactory.getBean(CircuitBreakerRegistry.class));

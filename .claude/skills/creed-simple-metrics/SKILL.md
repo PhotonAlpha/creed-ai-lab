@@ -393,12 +393,15 @@ outbound `creed-partner-client` tolerant/degrades-to-plain-HTTP), registered **p
 recovery at startup instead of on first handshake. See [[creed-platform]] for the shared PKI/bundle
 conventions and the `TomcatHttpsConfiguration` pattern (present here too).
 
-**Outbound trust is a pluggable `lb/ClientTlsPolicy`, strict by default** (2026-11-30, asked for). Every pool builder
-in `RestClientSuppliers` takes one; callers pass `ClientTlsPolicy.resolve(ObjectProvider)` (registrars:
-`beanFactory.getBeanProvider(ClientTlsPolicy.class)`), which falls back to `ClientTlsPolicy.STRICT` (bundle's own
-`createSslContext()` + `DefaultHostnameVerifier`, checked against the LB-resolved instance host). The relaxed policy
-(self-signed trust + `NoopHostnameVerifier`) is a bean only under `@Profile("sit & !prod")`
-(`SitRelaxedTlsConfiguration`). Keep strict as the *fallback*, not as a `!sit` bean: absence must mean strict.
+**Outbound trust is `lb/ClientTlsPolicy`, three independently pluggable parts, strict by default** (2026-11-30, asked
+for): `ClientSslContextProvider` (default `BUNDLE` = the bundle's own managers; receives the trust strategy - a
+replacement that ignores it disables that part), `ClientTrustStrategy` (hc5 `TrustStrategy` contract, `true` skips
+the truststore; default `STRICT` = always `false`, then `BUNDLE` is exactly `createSslContext()`),
+`ClientHostnameVerifierProvider` (default `DefaultHostnameVerifier`; a provider, not a lambda verifier, so hc5 keeps
+its SAN-mismatch message). Callers use `ClientTlsPolicy.resolve(BeanFactory)` - each part via `ObjectProvider`, absent =
+strict. Only `SitRelaxedTlsConfiguration` (`@Profile("sit & !prod")`) registers parts: self-signed trust + noop
+verifier. Keep strict as the *fallback*, not as `!sit` beans: absence must mean strict. Own types, not
+`TrustStrategy`/`HostnameVerifier` beans, so no library bean is picked up by accident.
 
 ## Spring Boot 4 note
 

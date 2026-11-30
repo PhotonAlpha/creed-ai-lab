@@ -20,12 +20,16 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Current state
 
-- 2026-11-30: **Outbound TLS is strict unless profile `sit`** (asked for). Every pool (`clusterPool`, `healthCheckPool`,
-  `creed.partner.rest-clients.*`, every camel-http component) gets its TLS strategy from a `ClientTlsPolicy`, resolved
-  with `ClientTlsPolicy.resolve(ObjectProvider)`: no bean → `ClientTlsPolicy.STRICT` (`bundle.createSslContext()` =
-  client cert + the bundle's truststore, `DefaultHostnameVerifier`). The only bean is `SitRelaxedTlsConfiguration`'s,
-  `@Profile("sit & !prod")`: the former hard-coded behaviour (key material + `TrustSelfSignedStrategy` +
-  `NoopHostnameVerifier`), WARN at startup. `ClientTlsPolicyTest`.
+- 2026-11-30: **Outbound TLS is strict unless profile `sit`, in three pluggable parts** (asked for). Every pool
+  (`clusterPool`, `healthCheckPool`, `creed.partner.rest-clients.*`, every camel-http component) builds its TLS
+  strategy from `ClientTlsPolicy.resolve(BeanFactory)`, which looks up each part through an `ObjectProvider` and falls
+  back to its strict default when no bean is registered:
+  `ClientSslContextProvider` (default `BUNDLE`: the bundle's keystore + truststore) · `ClientTrustStrategy` (default
+  `STRICT`: no opinion, the truststore decides; wrapped around Spring's trust managers by `TrustStrategyTrustManager`)
+  · `ClientHostnameVerifierProvider` (default `STRICT`: `DefaultHostnameVerifier`). `SitRelaxedTlsConfiguration`,
+  `@Profile("sit & !prod")`, registers only the trust strategy (`TrustSelfSignedStrategy`) and the verifier (`Noop`),
+  WARN at startup. **SIT behaviour changed slightly**: chains longer than one certificate are now checked against the
+  bundle's truststore (Creed CA), not the JVM cacerts as the old hard-coded context did. `ClientTlsPolicyTest`.
 - 2026-11-29: **Circuit breaker on every camel-http component** — `CircuitBreakerExecHandler` before RETRY, one
   resilience4j breaker per component x cluster (`<component>-<service-id>`, e.g. `http-catalog-resource`), failure =
   exception or 5xx, open = `CallNotPermittedException` before anything is sent (route answers 500 like any connection

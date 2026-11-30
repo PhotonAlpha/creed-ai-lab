@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.boot.ssl.NoSuchSslBundleException;
 import org.springframework.boot.ssl.SslBundle;
@@ -39,9 +38,8 @@ class LoadBalancedRestClientConfigurationTest {
     @Mock
     private SslBundles sslBundles;
 
-    /** No policy registered, as in every profile but sit: the pools fall back to ClientTlsPolicy.STRICT. */
-    private static final ObjectProvider<ClientTlsPolicy> NO_POLICY =
-            new DefaultListableBeanFactory().getBeanProvider(ClientTlsPolicy.class);
+    /** No TLS part registered, as in every profile but sit: the pools fall back to ClientTlsPolicy.STRICT. */
+    private static final DefaultListableBeanFactory NO_TLS_PARTS = new DefaultListableBeanFactory();
 
     private static PartnerProps propsWithBundle(String bundleName) {
         HttpPoolProperties business = HttpPoolProperties.of(40, 10, T, T, T, T);
@@ -62,7 +60,7 @@ class LoadBalancedRestClientConfigurationTest {
         lenient().when(bundle.createSslContext()).thenReturn(SSLContext.getDefault());
         when(sslBundles.getBundle("creed-partner-client")).thenReturn(bundle);
 
-        ManagedHttpClientPool pool = config.clusterPool(sslBundles, propsWithBundle("creed-partner-client"), NO_POLICY);
+        ManagedHttpClientPool pool = config.clusterPool(sslBundles, propsWithBundle("creed-partner-client"), NO_TLS_PARTS);
 
         assertThat(pool).isNotNull();
         assertThat(pool.connectionManager().getMaxTotal()).isEqualTo(40);
@@ -76,7 +74,7 @@ class LoadBalancedRestClientConfigurationTest {
         when(sslBundles.getBundle("creed-partner-client"))
                 .thenThrow(new NoSuchSslBundleException("creed-partner-client", "missing"));
 
-        ManagedHttpClientPool pool = config.clusterPool(sslBundles, propsWithBundle("creed-partner-client"), NO_POLICY);
+        ManagedHttpClientPool pool = config.clusterPool(sslBundles, propsWithBundle("creed-partner-client"), NO_TLS_PARTS);
 
         assertThat(pool).isNotNull();
         assertThat(pool.connectionManager()).isNotNull();
@@ -88,7 +86,7 @@ class LoadBalancedRestClientConfigurationTest {
         when(sslBundles.getBundle("creed-partner-server"))
                 .thenThrow(new NoSuchSslBundleException("creed-partner-server", "missing"));
 
-        ManagedHttpClientPool pool = config.healthCheckPool(sslBundles, propsWithBundle("creed-partner-server"), NO_POLICY);
+        ManagedHttpClientPool pool = config.healthCheckPool(sslBundles, propsWithBundle("creed-partner-server"), NO_TLS_PARTS);
 
         assertThat(pool).isNotNull();
         assertThat(pool.connectionManager().getMaxTotal()).isEqualTo(10);
