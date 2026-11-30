@@ -20,16 +20,40 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Current state
 
-- 2026-11-30: **Outbound TLS is strict unless profile `sit`, in three pluggable parts** (asked for). Every pool
-  (`clusterPool`, `healthCheckPool`, `creed.partner.rest-clients.*`, every camel-http component) builds its TLS
-  strategy from `ClientTlsPolicy.resolve(BeanFactory)`, which looks up each part through an `ObjectProvider` and falls
-  back to its strict default when no bean is registered:
-  `ClientSslContextProvider` (default `BUNDLE`: the bundle's keystore + truststore) · `ClientTrustStrategy` (default
-  `STRICT`: no opinion, the truststore decides; wrapped around Spring's trust managers by `TrustStrategyTrustManager`)
-  · `ClientHostnameVerifierProvider` (default `STRICT`: `DefaultHostnameVerifier`). `SitRelaxedTlsConfiguration`,
-  `@Profile("sit & !prod")`, registers only the trust strategy (`TrustSelfSignedStrategy`) and the verifier (`Noop`),
-  WARN at startup. **SIT behaviour changed slightly**: chains longer than one certificate are now checked against the
-  bundle's truststore (Creed CA), not the JVM cacerts as the old hard-coded context did. `ClientTlsPolicyTest`.
+- 2026-12-01: **camel-http pools are Spring beans, shared with a transitional RestTemplate** (asked for; replaces the
+  2026-11-27 "registrar for everything, component owns its pool" design). `CamelConfig.ManualHttpComponents` hand-writes
+  three beans per component: a `ManagedHttpClientPool` (`camelHttpClientPool` / `catalogBulkClientPool`: mTLS pool, idle
+  sweep, gauges, `destroyMethod close`; tags still `camelHttpPool` / `camelHttpPool-catalog-bulk`), the
+  `PooledHttpComponent` on it (`http` alias `https` / `catalog-bulk`) and a RestTemplate on the same pool
+  (`camelHttpRestTemplate` / `catalogBulkRestTemplate`: LB + audit interceptors, observation; nothing calls them yet).
+  `PooledHttpComponent` is now only the `name://` refusal — no evictor, no gauges, no `doStop()` guard.
+  - **Accepted**: Camel's stop closes the shared pool (`HttpComponent.doStop()`) just before Spring's close, which is a
+    no-op (hc5 `closed.compareAndSet`). Only at shutdown here: components stop only on `CamelContext.stop()` /
+    `removeComponent` (camel-base-engine 4.23.0), there's no `camel-management`, no code calls either, route
+    stop/suspend and endpoint stop don't stop components. Cost: a RestTemplate call in flight during shutdown gets
+    "Connection pool shut down". If the RestTemplates become permanent, restore the guard (null the manager around
+    `super.doStop()` **and put it back** — an `HttpEndpoint` stopped later closes a pool that isn't the component's).
+  - Keep-alive differs per client (component: HttpClient default; RestTemplate: the pool's `keep-alive` cap).
+  - A `creed.camel.http-components.<name>` without hand-written beans is WARNed at startup (`WIRED` set).
+  - `NamedHttpComponentRegistrar`: `@Deprecated`, opt-in `creed.camel.http-components-registrar.enabled=true` (the
+    hand-written beans switch off; never both). Same shape — pool bean `camelHttpClientPool` / `<name>ClientPool` +
+    component `dependsOn` it — but no RestTemplate.
+  - Tests: `CamelConfigHttpComponentsTest` (7), `NamedHttpComponentRegistrarTest` (7), `CamelHttpComponentsTest`;
+    `ManagedHttpClientPoolLifecycleTest` (clusterPool vs healthCheckPool: separate, both swept, both closed with the
+    context). Module 222/222 (`clean test`, JDK 25). **Not run** against live downstreams since 2026-11-27.
+  - Open: the LB health-check child contexts get `healthCheckRestClient` by `getBean` from the parent (no recorded
+    dependency), so Spring doesn't guarantee they stop before `healthCheckPool` closes — worst case one
+    "Connection pool shut down" line at shutdown. Fix if seen: make `loadBalancerClientFactory` depend on it.
+  - Docs: `docs/camel-http-per-endpoint-pools.md` §7, §8, §10 rewritten.
+- 2026-11-30: **Outbound TLS is strict unless profile `sit`, one replaceable `ClientTlsPolicy`** (asked for; it was
+  three separately pluggable parts for a few hours, merged back). Every pool (`clusterPool`, `healthCheckPool`,
+  `creed.partner.rest-clients.*`, every camel-http pool) builds its TLS strategy from
+  `ClientTlsPolicy.resolve(BeanFactory | ObjectProvider)`: the registered `ClientTlsPolicy` bean, else `STRICT` (the
+  bundle's own `createSslContext()` + `DefaultHostnameVerifier`). `SitRelaxedTlsConfiguration`,
+  `@Profile("sit & !prod")`, registers the only bean, `sitRelaxedTlsPolicy`: bundle key managers + trust managers
+  wrapped by `TrustSelfSignedStrategy` (`TrustStrategyTrustManager`) + `NoopHostnameVerifier`, WARN at startup.
+  **SIT vs the old hard-coded context**: chains longer than one certificate are checked against the bundle's truststore
+  (Creed CA), not the JVM cacerts, and the key alias is honoured. `ClientTlsPolicyTest` (8). Not run with `sit`.
 - 2026-11-29: **Circuit breaker on every camel-http component** — `CircuitBreakerExecHandler` before RETRY, one
   resilience4j breaker per component x cluster (`<component>-<service-id>`, e.g. `http-catalog-resource`), failure =
   exception or 5xx, open = `CallNotPermittedException` before anything is sent (route answers 500 like any connection
@@ -58,7 +82,7 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   `server.tomcat.max-http-response-header-size` 16KB (env `CREED_SIMPLE_MAX_{REQUEST,RESPONSE}_HEADER_SIZE`),
   `HttpHeaderSizeCheck` warns when response < request + 2KB, `HttpHeaderSizeTest`, repro script
   `docs/scripts/header-size-repro.sh`, write-up `docs/http-header-size.md`.
-- 2026-11-27: **one wiring for every camel-http component** — the default `http` (alias `https`) is registered by
+- 2026-11-27 (superseded 2026-12-01, see above): **one wiring for every camel-http component** — the default `http` (alias `https`) is registered by
   `NamedHttpComponentRegistrar` like the named ones; `CamelConfig`'s four `@Bean`s (`camelHttpConnectionManager`,
   `camelHttpPoolEvictor`, `camelHttpPoolMetrics`, `httpComponent`) are gone, and the two copies no longer read
   `creed.partner.client-bundle` / `creed.audit.pool-stats.*` differently. Each component is one bean,

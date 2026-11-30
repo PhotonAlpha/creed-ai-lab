@@ -1,7 +1,8 @@
 # camel-http：熔断（resilience4j CircuitBreaker）
 
 > 2026-11-29。代码：`config/CircuitBreakerExecHandler.java`（exec chain 里的熔断器）、`config/CamelHttpComponents.java`
-> （装配）、`config/NamedHttpComponentRegistrar.java`（按 component 开关）、`config/CircuitBreakerMetricsConfiguration.java`
+> （装配，`circuitBreakerEnabled` 按 component 开关）、`config/CamelConfig.java`（手写的组件 bean；已弃用的
+> `NamedHttpComponentRegistrar` 同样处理）、`config/CircuitBreakerMetricsConfiguration.java`
 > （指标）。测试：`CircuitBreakerExecHandlerTest`（真实 Camel + camel-http + 本地 HTTP 服务器）、`CircuitBreakerMetricsTest`
 > （Boot 4 真实的指标自动配置）。resilience4j **2.3.0**（Spring Cloud BOM），httpclient5 **5.6.4**。
 > 暂不做 bulkhead：以后只对部分 cluster 开启，放在 `resilience4j.bulkhead.instances.<name>`。

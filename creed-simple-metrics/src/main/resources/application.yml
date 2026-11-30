@@ -183,7 +183,8 @@ creed:
         # internal headers, not a downstream's own response headers. Content-Type needs no listing (set by the binding).
         # A listed name goes out even where Camel's own list would stop it - never list Content-Length/Transfer-Encoding.
         outbound-allowed: ${CREED_REST_OUTBOUND_ALLOWED:Cache-Control,Content-Disposition,Location,Retry-After,ETag,Last-Modified}
-    # default camel-http component `http`/`https` (NamedHttpComponentRegistrar, owns pool + evictor); same
+    # default camel-http component `http`/`https` (hand-written @Beans in CamelConfig, on a Spring-owned ManagedHttpClientPool
+    # shared with camelHttpRestTemplate; the pool owns sweep + gauges). keep-alive applies to the RestTemplate only; same
     # HttpPoolProperties shape and lifecycle rules as creed.partner.http below. Unset keys take
     # HttpPoolProperties' defaults. No keep-alive key: the component uses HttpClient's
     # DefaultConnectionKeepAliveStrategy, so max-idle-time is what bounds idle connections here.
@@ -208,6 +209,9 @@ creed:
     # camelHttpPool-<name>), used as <to uri="<name>:https://<service-id>/..."/> - the protocol is
     # required (<name>://... is refused: camel-http would send it as plain HTTP). Unset keys inherit
     # creed.camel.http above. None declared: every route is on the default pool.
+    # Each name needs its pool + component (+ RestTemplate) @Beans in CamelConfig.ManualHttpComponents (a name without one is
+    # WARNed at startup). Or set creed.camel.http-components-registrar.enabled=true: the deprecated
+    # NamedHttpComponentRegistrar then registers every name (and http/https) itself, the hand-written beans step aside.
     # Design + comparison: docs/camel-http-per-endpoint-pools.md
     http-components:
       catalog-bulk:

@@ -1,7 +1,8 @@
 # camel-http：按接口隔离连接池
 
-> 2026-11-11。相关代码：`config/CamelHttpComponents.java`（统一工厂）、`config/NamedHttpComponentRegistrar.java`
-> （按配置注册，源码说明见 §10）、`config/CamelConfig.java`（默认 `http` / `https` 组件）。测试：`CamelHttpComponentsTest`、
+> 2026-11-11，2026-12-01 更新。相关代码：`config/CamelHttpComponents.java`（统一工厂）、`config/CamelConfig.java`
+> （`ManualHttpComponents`：每个组件手写 bean）、`config/NamedHttpComponentRegistrar.java`（**已弃用**，可选的按配置注册，
+> §10）、`lb/ManagedHttpClientPool.java`（池子）。测试：`CamelHttpComponentsTest`、`CamelConfigHttpComponentsTest`、
 > `NamedHttpComponentRegistrarTest`。源码依据：camel-http **4.23.0**、httpclient5 **5.6.4**。
 
 ## 1. 问题
@@ -60,7 +61,7 @@
 |---|---|
 | 组件名写成 `catalog-bulk://...` 会因 `startsWith("https")` 失败而**悄悄走明文 HTTP** | 具名组件拒绝不带协议的 URI，启动 / 首次解析时直接报错（§5） |
 | 组件级配置（route planner、Logbook、observation、lbAudit、超时）每个组件都要一份，容易漏 | 统一由 `CamelHttpComponents` 工厂生成，默认组件也用它 |
-| 每加一个隔离单元要写 bean | `NamedHttpComponentRegistrar` 按 `creed.camel.http-components.<name>` 自动注册 |
+| 每加一个隔离单元要写 bean | 在 `CamelConfig.ManualHttpComponents` 手写（池 + 组件 + RestTemplate 三个 bean）；配置了却没写 bean 的名字启动时 WARN。也可以打开已弃用的 `NamedHttpComponentRegistrar` 自动注册（§10） |
 | 组件名和 service-id 可能对不上（`catalog-bulk:https://order-resource/...`） | 不拦：组件代表「一类调用」而不是集群，允许多个集群共用一个批量池；靠代码评审 |
 | 用了新组件的 URI 要改 | 只改需要隔离的那几个接口，其余仍是 `https://...` |
 
@@ -129,42 +130,50 @@ creed:
 - route planner（Spring Cloud LoadBalancer）、粘性路由、Logbook、`http.client.request` 观测、lbAudit 与默认组件完全相同。
 - `ProducerTemplate` 同样适用：`producerTemplate.send("catalog-bulk:https://catalog-resource/...", ...)`。
 
-## 7. 每个组件注册的 bean
+## 7. 每个组件的 bean
 
-每个组件**只注册一个 bean**，名字就是组件名：`CamelHttpComponents.PooledHttpComponent`（`HttpComponent` 的子类，
-同时实现 `MeterBinder`）。连接池、空闲清理、指标都归它自己管，生命周期只有一条，就是 Camel 的：
+2026-11-30 起每个组件都在 `CamelConfig.ManualHttpComponents` 里**手写**，三个 bean：
 
-| 部件 | 作用 | 生命周期 |
-|---|---|---|
-| 组件本身（`catalog-bulk`） | camel-http 组件，具名的还会拒绝不写协议的 URI | Camel 启停；Spring 关闭时也会推断调用 `close()`，重复停止是幂等的 |
-| 连接池（`getClientConnectionManager()`） | mTLS 连接池（同一个 `creed.partner.client-bundle`） | 组件 `doStop()` 关闭 |
-| `IdleConnectionEvictor` | 空闲 / 过期连接清理（`setConnectionManagerShared(true)` 时 HttpClient 不会自己清理） | 组件 `doStart()` 新建并启动，`doStop()` 在关池之前停掉 |
-| 指标 | `ConnectionPoolMetrics`，标签 `camelHttpPool-catalog-bulk`（`PoolMetricNames` 按规则生成） | 组件就是 `MeterBinder`，Boot 自动绑定 |
+| Bean | 默认组件 | `catalog-bulk` | 作用 |
+|---|---|---|---|
+| 连接池 `ManagedHttpClientPool` | `camelHttpClientPool` | `catalogBulkClientPool` | mTLS 池（`creed.partner.client-bundle`）+ `IdleConnectionEvictor` + 指标（是 `MeterBinder`）+ 给 RestTemplate 的 request factory；`destroyMethod = "close"` |
+| camel-http 组件 `PooledHttpComponent` | `http`（别名 `https`） | `catalog-bulk` | 用上面那个池；具名组件拒绝不写协议的 URI |
+| `RestTemplate` | `camelHttpRestTemplate` | `catalogBulkRestTemplate` | 同一个池；`LoadBalancerInterceptor` + 审计拦截器 + observation |
 
-**默认组件也走这条路**：bean 名 `http`，别名 `https`，配置 `creed.camel.http.*`，指标标签保持 `camelHttpPool`
-（Grafana 面板按它过滤）。2026-11-27 之前默认组件是 `CamelConfig` 里的四个 `@Bean`，具名组件是 registrar 里的
-四个 bean 定义，两份 wiring 已经开始用不同方式读同一组配置键，所以合并成一份。
+- **池子归 Spring 管**：清理线程、指标、关闭都在 `ManagedHttpClientPool`，组件本身不再有 evictor，也不绑定指标。
+  指标标签不变：`camelHttpPool`、`camelHttpPool-<name>`（`PoolMetricNames`）。
+- **RestTemplate 共用池子是过渡方案**，最终都走 camel-http。两类客户端只有 keep-alive 不同：组件用 HttpClient 默认策略，
+  RestTemplate 用池子的 `keep-alive` 上限；mTLS、超时相同。
+- **Camel 停止时也会关这个池子（已接受）**：`HttpComponent.doStop()` 会关闭它手上的池子。这里组件只在停机时被停止
+  （没有 `camel-management`，也没有代码调用 `removeComponent`；停/删/暂停路由、停 endpoint 都不会停组件），之后 Spring 的
+  `close()` 再关一次，什么也不做（hc5 `closed.compareAndSet`）。代价是停机那一刻正在跑的 RestTemplate 调用可能报
+  "Connection pool shut down"。如果 RestTemplate 以后要长期保留，需要把 `PooledHttpComponent.doStop()` 的保护加回来：
+  调用 `super.doStop()` 期间把池子置空，**调用完再放回去**（晚于组件停止的 `HttpEndpoint` 发现池子不是组件那个引用，就会关掉它）。
+- **加一个具名组件**：yml 里加 `creed.camel.http-components.<name>` 块，再在 `ManualHttpComponents` 里照着
+  `catalog-bulk` 写三个 bean，并把名字加进 `WIRED`。只写了配置、没写 bean 的名字，启动时 WARN。
+- **开关**：`creed.camel.http-components-registrar.enabled=true` 时手写的 bean 全部关闭，改由已弃用的 registrar 按配置
+  注册（§10）。两条路径会注册同名 bean，不能同时打开。
 
-一个后果：**没有路由用到的组件不会被 Camel 启动**，所以它没有 evictor 线程。它也不会有连接，所以没什么可清理的；
-停机时由 Spring 的 `close()` 关闭它的池。
-
-注册方式与 creed-gateway-partner 的 `ClusterClientBeanRegistrar` 相同：`static @Bean` 的
-`BeanDefinitionRegistryPostProcessor`，配置直接从 `Environment` 用 `Binder` 读，协作 bean 在实例化时从
-`BeanFactory` 取。
+演变：2026-11-27 之前默认组件是 `CamelConfig` 里的四个 `@Bean`（池 / evictor / 指标 / 组件），具名组件由 registrar 注册，
+两份 wiring 读配置的方式开始不一致，于是统一由 registrar 注册、组件自己持有池栈；2026-11-30 改回手写 `@Bean`，并为了
+RestTemplate 共用把池子交给 Spring；2026-12-01 registrar 也改用 `ManagedHttpClientPool`，"组件持有池子"的模式删除。
 
 ## 8. 验证
 
 - `CamelHttpComponentsTest`（真实 `DefaultCamelContext`）：
   - `catalog-bulk:https://...` 用 `catalog-bulk` 的池且是 https，`https://...` 用默认池；
   - `catalog-bulk://...` 被拒绝，`catalog-bulk:http://...` 可用；
-  - 两个端点共用 `catalog-bulk` 的池，停掉一个后池仍可租借，Camel 停止后池关闭；
+  - 两个端点共用 `catalog-bulk` 的池，停掉一个后池仍可租借；Camel 停止后池关闭（`HttpComponent.doStop()`，已接受，见 §7）；
   - 配置继承：具名块 > `creed.camel.http` > record 默认值；
   - 非法名字（大写、下划线、数字开头、`http`、`https`）被拒绝。
-- `NamedHttpComponentRegistrarTest`（`ApplicationContextRunner` + `SpringCamelContext`）：不配置时只有默认组件
-  `http`（`https` 是同一个实例的别名）；默认池绑定 `creed.camel.http.*`，未写的键用 record 默认值（50 / 20）；每个具名组件
-  有自己的池，配置叠在默认块上；每个组件的指标标签各自独立（默认仍是 `camelHttpPool`）；Camel 按 bean 名解析到组件，
-  Camel 启动后 evictor 才运行，Camel 停止后 evictor 停掉、池关闭；与已有 bean 重名时启动失败。
-- 合并默认组件之后再次实际运行（2026-11-27）：启动日志里两行 `Registering camel-http component`（`http`、
+- `CamelConfigHttpComponentsTest`（手写的 bean）：`http` / `catalog-bulk` 各有自己的 `ManagedHttpClientPool`；指标只由池子
+  bean 绑定一次；Camel 按 scheme 解析到对应组件；每个 RestTemplate 用对应组件的池；Spring 关闭 context 时关池；Camel 停止也会
+  关池（固定这个已接受的行为）；打开 registrar 开关后手写的 bean 不再注册。
+- `NamedHttpComponentRegistrarTest`（已弃用的 registrar）：不配置时只有默认组件 `http`（`https` 是别名）；默认池绑定
+  `creed.camel.http.*`，未写的键用 record 默认值（50 / 20）；每个具名组件有自己的池子 bean（`<name>ClientPool`），配置叠在
+  默认块上；指标标签各自独立；Camel 按 bean 名解析到组件，组件用的就是池子 bean 的那个池；context 关闭时 Spring 关池；
+  与已有 bean 重名时启动失败。
+- 合并默认组件之后再次实际运行（2026-11-27，当时组件自己持有池子；2026-11-30 之后的结构**没有**实际运行验证过）：启动日志里两行 `Registering camel-http component`（`http`、
   `catalog-bulk`）；Prometheus 中 `camelHttpPool` 为 50、`camelHttpPool-catalog-bulk` 为 10；`catalog-bulk` 没有路由使用，
   所以没有它的 evictor 线程；SIGTERM 时两行 `Shutting down ClientConnectionManager`。
 
@@ -183,12 +192,17 @@ creed:
   （`fetch-catalog-bulk` / `fetch-order-bulk`）走的是 `RemoteClusterProcessor` 的 `@LoadBalanced` RestClient，
   不经过 camel-http。要隔离哪个接口，配置一个名字并把那个 `<to>` 改成 `<name>:https://...` 即可。
 - 没有按 service-id 自动选池（3.1）。
+- 现在还没有代码使用 `camelHttpRestTemplate` / `catalogBulkRestTemplate`，它们是给迁移期调用方准备的。
 
-## 10. 源码说明：`NamedHttpComponentRegistrar`
+## 10. 源码说明：`NamedHttpComponentRegistrar`（已弃用，可选）
 
-文件：`src/main/java/com/creed/simple/config/NamedHttpComponentRegistrar.java`（约 120 行），由
-`CamelConfig.namedHttpComponentRegistrar()` 注册。和它配套的是 `CamelHttpComponents`（名字校验、属性绑定、组件工厂）。
-RestClient 那一侧的同构实现是 `lb/NamedRestClientRegistrar`，见 `docs/lb-rest-client-named-pools.md`。
+> 2026-11-30 起标记 `@Deprecated`，默认不注册。打开方式：`creed.camel.http-components-registrar.enabled=true`
+> （`CamelConfig` 里的 `@ConditionalOnProperty`），此时 `ManualHttpComponents` 的手写 bean 全部关闭。它注册的结构和手写的
+> 一样（池子 bean + 组件），只是**不注册 RestTemplate**。
+
+文件：`src/main/java/com/creed/simple/config/NamedHttpComponentRegistrar.java`，由 `CamelConfig.namedHttpComponentRegistrar()`
+注册。和它配套的是 `CamelHttpComponents`（名字校验、属性绑定、组件工厂）。RestClient 那一侧的同构实现是
+`lb/NamedRestClientRegistrar`，见 `docs/lb-rest-client-named-pools.md`。
 
 ### 10.1 为什么是 `BeanDefinitionRegistryPostProcessor`
 
@@ -219,52 +233,42 @@ for (String name : CamelHttpComponents.names(environment)) {                    
 2. `CamelHttpComponents.names` 用 `Binder` 把 `creed.camel.http-components` 绑成 `Map<String, Object>`，只取键。
    此时 `@ConfigurationProperties` 还没生效，只能直接读 `Environment`。每个名字经 `requireValidName` 校验：
    必须是合法 URI scheme（`[a-z][a-z0-9+.-]*`），不能是 `http` / `https`；不合法就启动失败，消息里带配置键。
-3. 名字就是组件的 bean 名（Camel 按 scheme 找组件 = 按 bean 名 / 别名找），所以撞上已有 bean 或别名
-   （`requireFree`）直接失败，而不是悄悄覆盖。
+3. 组件名和池子 bean 名撞上已有 bean 或别名（`requireFree`）直接失败，而不是悄悄覆盖。
 4. `postProcessBeanFactory` 什么也不做，所有注册都在上一步完成。
 
 camel-http-starter 不冲突：它的自动配置只注册 `ComponentCustomizer`，不会用 `@ConditionalOnMissingBean` 自己建组件 bean。
 
-### 10.3 `register` / `create`：一个 bean，supplier 里建整个池栈
+### 10.3 `register`：池子 bean + 组件 bean
 
 ```java
-registry.registerBeanDefinition(name, genericBeanDefinition(PooledHttpComponent.class, () -> create(name, named, props)));
-
-PooledHttpComponent create(…) {
-    pool = connectionManagerFrom(resolveClientBundleOrNull(sslBundles, creed.partner.client-bundle), props);
-    return named ? createNamed(name, pool, props, shared()) : create(pool, props, shared());
-}
+registry.registerBeanDefinition(poolName, ManagedHttpClientPool 定义，supplier = createPool(...), destroyMethod "close");
+registry.registerBeanDefinition(name, PooledHttpComponent 定义，supplier = createComponent(..., getBean(poolName)),
+                                      dependsOn(poolName));
 ```
 
+- **池子 bean 名**：默认组件 `camelHttpClientPool`（和手写的一致），具名组件 `<name>ClientPool`。刻意不用 `<name>Pool`，
+  那是 `NamedRestClientRegistrar` 给 `creed.partner.rest-clients.<name>` 用的名字。
+- **`dependsOn(poolName)`**：supplier 里用 `getBean` 取池子，Spring 不会因此登记依赖；显式声明后，销毁时先销毁组件、再关池子。
 - **属性在注册时就绑好**（`props` 是普通值），一个键写错，启动时就失败，而不是等到第一次调用。
   `named()` 调用 `HttpPoolProperties.layered(env, 具名前缀, 默认前缀)`：两组 `ConfigurationPropertySource`
   按顺序叠在一起，先找到的键生效，所以具名块只需写和默认池不同的键。
-- **协作 bean 在 supplier 里取**（`SslBundles`、`LoadBalancerRoutePlanner`、`ObservationRegistry`、`Logbook`），
-  因为注册时它们还不存在。
-- **连接池不是 bean**，所以不需要 `destroyMethod=""` 来防止 Spring 抢先关池：只有组件持有它。
-- **`Shared`**：route planner、observation、Logbook、`creed.audit.pool-stats.*` 这些是所有组件共用的设置，
+- **协作 bean 在 supplier 里取**（`SslBundles`、`ClientTlsPolicy`、`LoadBalancerRoutePlanner`、`ObservationRegistry`、
+  `Logbook`、`CircuitBreakerRegistry`），因为注册时它们还不存在。
+- **`Shared`**：route planner、observation、Logbook、`creed.audit.pool-stats.*`、熔断器这些是所有组件共用的设置，
   打包传给 `CamelHttpComponents.create` / `createNamed`，两者走同一个 `configure()`，所以每个组件都有完全相同的
-  exec chain（Logbook → observation → lbAudit）、route planner 和超时。
+  exec chain（Logbook → 熔断器 → observation → lbAudit）、route planner 和超时。手写的 `ManualHttpComponents` 也走这两个方法。
   pool-stats 两个值用 `Binder` 而不是 `Environment.getProperty` 读，因为 `"1s"` 要靠 Boot 的转换才能变成 `Duration`。
-- `genericBeanDefinition(PooledHttpComponent.class, supplier)` 不走构造器反射，类型信息也是准的：
-  `getBeanNamesForType(MeterBinder.class)` 和 `getBeansOfType(HttpComponent.class)` 都能找到它。
 
-### 10.4 `PooledHttpComponent`：池栈的拥有者
+### 10.4 `PooledHttpComponent`
 
-- `doStart()`：先 `super.doStart()`，再**新建**一个 `IdleConnectionEvictor` 并启动。每次启动都新建，因为线程不能重复
-  `start()`，而停止后的组件可能被再次启动。
-- `doStop()`：先停 evictor，再 `super.doStop()`。camel-http 的 `doStop()` 会关闭池并把字段置为 `null`。
-- `bindTo(MeterRegistry)`：委托给 `ConnectionPoolMetrics`。指标名不是手写的：具名组件是
-  `PoolMetricNames.of(CAMEL_HTTP, name)` = `camelHttpPool-<name>`，默认组件是 `PoolMetricNames.of(CAMEL_HTTP)` =
-  `camelHttpPool`。所有池（camel、负载均衡 RestClient、健康检查）的命名规则都在 `PoolMetricNames` 一处。
-- `createEndpoint`（仅具名组件）：URI 剩余部分必须以 `https:` / `http:` 开头。camel-http 判断走不走 TLS，只看
-  `uri.startsWith("https")`（`HttpHelper.isSecureConnection`），所以 `catalog-bulk://catalog-resource/...` 会以明文
-  发给 mTLS 下游。这里在创建端点时直接拒绝。
+只剩一件事：`createEndpoint`（仅具名组件）要求 URI 剩余部分以 `https:` / `http:` 开头。camel-http 判断走不走 TLS，只看
+`uri.startsWith("https")`（`HttpHelper.isSecureConnection`），所以 `catalog-bulk://catalog-resource/...` 会以明文发给 mTLS
+下游，这里在创建端点时直接拒绝。池子的清理、指标、关闭都在 `ManagedHttpClientPool`（§7）。
 
-### 10.5 加一个具名组件时会发生什么
+### 10.5 （registrar 打开时）加一个具名组件会发生什么
 
 1. 在 yml 里加 `creed.camel.http-components.<name>` 块，只写不同的键。
-2. 启动：名字校验、属性绑定、注册一个 bean，日志 `Registering camel-http component '<name>' (…)`；Prometheus 出现
-   `httpclient="camelHttpPool-<name>"` 的序列。
-3. 把要隔离的 `<to>` 改成 `<name>:https://<service-id>/...`。不改路由，新组件就不会被用到，只是多一个空池，
-   也不会启动 evictor 线程。
+2. 启动：名字校验、属性绑定、注册池子和组件两个 bean，日志 `Registering camel-http component '<name>' on pool bean
+   '<name>ClientPool' (…)`；Prometheus 出现 `httpclient="camelHttpPool-<name>"` 的序列。
+3. 把要隔离的 `<to>` 改成 `<name>:https://<service-id>/...`。不改路由，新组件就不会被用到，只是多一个空池；
+   池子的清理线程照样运行（它属于 Spring 的池子 bean）。

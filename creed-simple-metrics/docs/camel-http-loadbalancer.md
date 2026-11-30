@@ -222,8 +222,10 @@ planner 覆写三参 `determineRoute` 后补上了 ②④；①③⑤⑥ 仍然�
    planner、没有 mTLS 池）。修复：`@Bean(name = {"http", "https"})` 单实例双名——`HttpComponent`
    本身不持有 scheme，endpoint 的 secure 由 URI 推导，同一实例可服务两个 scheme。
 2. **连接池属主**：`HttpComponent.doStop()` 会 close 传进来的 connection manager（HttpComponent
-   4.18.2 `doStop`）。所以池不再是 Spring bean（2026-11-27 起由
-   `CamelHttpComponents.PooledHttpComponent` 持有，早先是 `@Bean(destroyMethod = "")`），关闭权只在 Camel；endpoint 侧因 manager 来自 component 会自动 `setConnectionManagerShared(true)`，不会提前关。
+   4.18.2 / 4.23.0 `doStop`）。演变：早先池是 `@Bean(destroyMethod = "")`，只由 Camel 关；2026-11-27 起由
+   `CamelHttpComponents.PooledHttpComponent` 自己持有；2026-11-30 起池是 Spring 的 `ManagedHttpClientPool` bean（也给
+   RestTemplate 用），Camel 停机时仍会先关一次，Spring 再关是空操作（已接受，见 `camel-http-per-endpoint-pools.md` §7）。
+   endpoint 侧因 manager 来自 component 会自动 `setConnectionManagerShared(true)`，不会提前关。
 3. **servlet 入站控制头覆盖端点 URI**：camel-servlet 消费者会在 Exchange 留下
    `CamelHttpUri=/camel/api/catalog`、`CamelHttpPath` 等控制头，而 `HttpHelper.createURL` **无条件**用
    它们覆盖 producer 端点 URI（不受 `skipControlHeaders` 控制），报

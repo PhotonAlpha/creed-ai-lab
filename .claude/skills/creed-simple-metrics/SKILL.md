@@ -55,11 +55,22 @@ notes: `docs/camel-http-loadbalancer.md` 运行时开关 section.
 Isolation is **one `HttpComponent` bean per pool** (2026-11-11, asked for: a cluster's bulk vs real-time calls), not a
 pool swapped per endpoint: camel-http treats only the *component's* pool as shared — an endpoint holding any other pool
 closes it in `doStop()` (`HttpEndpoint`, reference compare), so a removed route or an evicted `toD` endpoint would kill
-its siblings' pool. `NamedHttpComponentRegistrar` registers **every** component, the default `http` (alias `https`)
-too, as ONE bean each: `CamelHttpComponents.PooledHttpComponent`, which owns its pool (closed by `doStop()`), its
-`IdleConnectionEvictor` (built + started in `doStart()`, stopped before the pool closes — so a component no route
-resolves has no sweep thread) and its gauges (it is the `MeterBinder`). No pool/evictor/metrics beans, no
-`destroyMethod=""`. Don't reintroduce `@Bean`s for the default one: the two copies drifted (2026-11-27). All components
+its siblings' pool. Since 2026-11-30 every component is **hand-written** in `CamelConfig.ManualHttpComponents`:
+a Spring-owned `ManagedHttpClientPool` (`<x>ClientPool`: pool, sweep, gauges, closed by Spring) + the component on it
+(`http` alias `https`, `catalog-bulk`) + a RestTemplate on the same pool (`<x>RestTemplate`) — native camel-http and
+RestTemplate calls **share** the pool. A new name in `creed.camel.http-components` needs those beans (unwired names are
+WARNed). **Spring manages the pool; Camel's stop still closes it — accepted** (2026-12-01): `HttpComponent.doStop()`
+closes whatever pool it holds, so at shutdown (the only time the component stops here: no `camel-management`, no
+`removeComponent`; route stop/suspend and endpoint stop don't stop it) the pool closes just before Spring's `close()`,
+which is then a no-op (`closed.compareAndSet`). Cost: a RestTemplate call in flight during shutdown gets "Connection pool
+shut down". Taken because the RestTemplates are a transition — everything moves to camel-http. A `doStop()` override
+that hid the pool existed for a day and was removed; if the RestTemplates turn permanent, it goes back (null the manager
+around `super.doStop()` **and restore it** — an `HttpEndpoint` stopped later closes a pool that is not the component's
+reference). Don't add evictor / `ConnectionPoolMetrics` beans: `ManagedHttpClientPool` is the sweep and the
+`MeterBinder`, the component binds nothing. The deprecated `NamedHttpComponentRegistrar` is opt-in (`creed.camel.http-components-registrar.enabled=true`,
+hand-written beans then off) and registers the same shape — `ManagedHttpClientPool` bean (`camelHttpClientPool` /
+`<name>ClientPool`) + component `dependsOn` it — without a RestTemplate. Since 2026-12-01 there is **no owning mode**:
+don't give `PooledHttpComponent` an evictor or gauges again; the pool's lifecycle is Spring's. Never run both paths at once — they register the same names. All components
 share `CamelHttpComponents.configure` so none misses the route planner / Logbook / observation / lbAudit.
 Endpoint URI is `<name>:https://<service-id>/...`: TLS is `uri.startsWith("https")`, so `<name>://` would go out as
 plain HTTP — a named `PooledHttpComponent` refuses it. The `name:https://` form is source behaviour, not documented:
@@ -89,8 +100,8 @@ base name for its default pool (`loadBalancedPool`, `healthCheckPool`, `camelHtt
 filter on), `<base>-<name>` for a pool declared in a batch block. Two batch blocks, same shape: a
 `static @Bean` `BeanDefinitionRegistryPostProcessor` reads the names off the `Environment`, binds each block over
 its defaults (`HttpPoolProperties.layered`), resolves collaborators lazily in suppliers.
-- `creed.camel.http-components.<name>` → `NamedHttpComponentRegistrar` (one `PooledHttpComponent` bean `<name>`
-  owning pool, evictor, metrics; the default `http` is registered the same way). Usage + source walkthrough: `docs/camel-http-per-endpoint-pools.md` §6–§10.
+- `creed.camel.http-components.<name>` → a hand-written pool + `PooledHttpComponent` pair in `CamelConfig`
+  (deprecated alternative: `NamedHttpComponentRegistrar`, opt-in). Usage + source walkthrough: `docs/camel-http-per-endpoint-pools.md` §6–§10.
 - `creed.partner.rest-clients.<name>` → `NamedRestClientRegistrar` (`<name>Pool` + `<name>RestClient`, a clone of
   the `@LoadBalanced` `clusterRestClientBuilder` with the audit interceptor innermost). Doc:
   `docs/lb-rest-client-named-pools.md`. **Always `clone()` that builder** — `clusterRestClient` used to append the
@@ -104,8 +115,8 @@ plus `time-to-live` / `validate-after-inactivity` / `keep-alive` / `max-idle-tim
 Required order: validate (2s) < max-idle ≈ keep-alive (30s) < downstream idle close (Tomcat 60s, or a
 shorter LB/NAT) < TTL (5m). Three traps, all from httpclient5 5.5.2 source (still true in 5.6.4):
 - `HttpClientBuilder.evictIdleConnections()` does nothing with `setConnectionManagerShared(true)` (every
-  client here), so `ManagedHttpClientPool` owns and stops its `IdleConnectionEvictor`, and each camel-http
-  `PooledHttpComponent` owns one.
+  client here), so `ManagedHttpClientPool` owns and stops its `IdleConnectionEvictor` — camel-http components
+  included: they ride a `ManagedHttpClientPool` (since 2026-12-01 no component has its own evictor).
 - The keep-alive strategy lives on each client, not the pool — any bespoke `HttpClients.custom()` on
   `clusterPool` must set `clusterPool.keepAliveStrategy()`. The camel-http client deliberately uses
   `DefaultConnectionKeepAliveStrategy.INSTANCE` (3m for header-less Tomcat), so `creed.camel.http` has no
@@ -393,15 +404,16 @@ outbound `creed-partner-client` tolerant/degrades-to-plain-HTTP), registered **p
 recovery at startup instead of on first handshake. See [[creed-platform]] for the shared PKI/bundle
 conventions and the `TomcatHttpsConfiguration` pattern (present here too).
 
-**Outbound trust is `lb/ClientTlsPolicy`, three independently pluggable parts, strict by default** (2026-11-30, asked
-for): `ClientSslContextProvider` (default `BUNDLE` = the bundle's own managers; receives the trust strategy - a
-replacement that ignores it disables that part), `ClientTrustStrategy` (hc5 `TrustStrategy` contract, `true` skips
-the truststore; default `STRICT` = always `false`, then `BUNDLE` is exactly `createSslContext()`),
-`ClientHostnameVerifierProvider` (default `DefaultHostnameVerifier`; a provider, not a lambda verifier, so hc5 keeps
-its SAN-mismatch message). Callers use `ClientTlsPolicy.resolve(BeanFactory)` - each part via `ObjectProvider`, absent =
-strict. Only `SitRelaxedTlsConfiguration` (`@Profile("sit & !prod")`) registers parts: self-signed trust + noop
-verifier. Keep strict as the *fallback*, not as `!sit` beans: absence must mean strict. Own types, not
-`TrustStrategy`/`HostnameVerifier` beans, so no library bean is picked up by accident.
+**Outbound trust is `lb/ClientTlsPolicy`, one replaceable unit, strict by default** (2026-11-30): a functional
+interface `SslBundle -> TlsSocketStrategy`; `STRICT` = the bundle's `createSslContext()` + `DefaultHostnameVerifier`;
+every policy builds through `ClientTlsPolicy.tlsStrategy(SSLContext, HostnameVerifier)` (host-verification policy
+`CLIENT`, so a relaxed verifier is not overruled by JSSE; pass hc5's verifier objects, not lambdas, or the SAN-mismatch
+message is lost). Callers use `ClientTlsPolicy.resolve(BeanFactory | ObjectProvider)` - the bean, absent = strict. Only
+`SitRelaxedTlsConfiguration` (`@Profile("sit & !prod")`) registers one: bundle key managers + trust managers wrapped by
+`TrustSelfSignedStrategy` (`TrustStrategyTrustManager`: keeps the Creed CA truststore and key alias, unlike
+`SSLContexts.custom().loadTrustMaterial(strategy)`, which falls back to JVM cacerts) + `NoopHostnameVerifier`. It was
+three pluggable parts for a few hours; merged back because trust and host name only ever change together. Keep strict
+as the *fallback*, not as a `!sit` bean: absence must mean strict. Two policy beans fail startup - on purpose.
 
 ## Spring Boot 4 note
 

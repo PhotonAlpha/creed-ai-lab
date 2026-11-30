@@ -2,6 +2,7 @@ package com.creed.simple.config;
 
 import com.creed.simple.config.CamelHttpComponents.PooledHttpComponent;
 import com.creed.simple.lb.LoadBalancerRoutePlanner;
+import com.creed.simple.lb.ManagedHttpClientPool;
 import io.micrometer.core.instrument.binder.MeterBinder;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.observation.ObservationRegistry;
@@ -22,6 +23,7 @@ import org.springframework.cloud.client.loadbalancer.LoadBalancerClient;
 import org.zalando.logbook.Logbook;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -30,8 +32,9 @@ import static org.mockito.Mockito.when;
 /**
  * The registrar's beans as Camel sees them: one {@link PooledHttpComponent} per component - the default {@code http}
  * (alias {@code https}) and each {@code creed.camel.http-components.<name>} - resolved by a Spring-registry Camel
- * context, each with its own pool, sweep and gauges.
+ * context, each on its own Spring-owned {@link ManagedHttpClientPool} bean (pool, sweep, gauges) that it only borrows.
  */
+@SuppressWarnings("deprecation") // the registrar is deprecated, still opt-in and still tested
 class NamedHttpComponentRegistrarTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
@@ -113,12 +116,16 @@ class NamedHttpComponentRegistrarTest {
     }
 
     @Test
-    void camelFindsEveryComponentByItsBeanNameAndOwnsItsSweepAndPool() {
+    void camelFindsEveryComponentByItsBeanNameOnASpringOwnedPool() {
+        ManagedHttpClientPool[] bulkPoolBean = new ManagedHttpClientPool[1];
         withNamed.run(context -> {
             PooledHttpComponent bulk = context.getBean("catalog-bulk", PooledHttpComponent.class);
             PooledHttpComponent defaults = context.getBean("http", PooledHttpComponent.class);
+            bulkPoolBean[0] = context.getBean("catalog-bulkClientPool", ManagedHttpClientPool.class);
             PoolingHttpClientConnectionManager bulkPool = poolOf(bulk);
-            assertThat(bulk.isEvictorRunning()).as("not started before Camel resolves it").isFalse();
+            assertThat(bulkPool).isSameAs(bulkPoolBean[0].connectionManager());
+            assertThat(poolOf(defaults))
+                    .isSameAs(context.getBean("camelHttpClientPool", ManagedHttpClientPool.class).connectionManager());
 
             SpringCamelContext camel = new SpringCamelContext(context);
             camel.start();
@@ -130,17 +137,25 @@ class NamedHttpComponentRegistrarTest {
                 assertThat(endpoint.getHttpUri()).hasScheme("https");
                 assertThat(camel.getEndpoint("https://catalog-resource/api/catalog/items", HttpEndpoint.class)
                         .getComponent()).isSameAs(defaults);
-                assertThat(bulk.isEvictorRunning()).isTrue();
-                assertThat(defaults.isEvictorRunning()).isTrue();
             } finally {
                 camel.stop();
             }
 
-            assertThat(bulk.isEvictorRunning()).isFalse();
-            // a closed pool refuses every lease ("Connection pool shut down")
-            assertThatThrownBy(() -> bulkPool.lease("test", new HttpRoute(new HttpHost("localhost", 1)),
-                    Timeout.ofSeconds(1), null)).isInstanceOf(IllegalStateException.class);
         });
+    }
+
+    @Test
+    void springClosesEachPoolBeanWithTheContext() {
+        ManagedHttpClientPool[] bulkPoolBean = new ManagedHttpClientPool[1];
+        withNamed.run(context -> {
+            bulkPoolBean[0] = context.getBean("catalog-bulkClientPool", ManagedHttpClientPool.class);
+            assertThatCode(() -> bulkPoolBean[0].connectionManager().lease("test",
+                    new HttpRoute(new HttpHost("localhost", 1)), Timeout.ofMilliseconds(100), null).cancel())
+                    .doesNotThrowAnyException();
+        });
+        assertThatThrownBy(() -> bulkPoolBean[0].connectionManager().lease("test",
+                new HttpRoute(new HttpHost("localhost", 1)), Timeout.ofSeconds(1), null))
+                .isInstanceOf(IllegalStateException.class);
     }
 
     @Test

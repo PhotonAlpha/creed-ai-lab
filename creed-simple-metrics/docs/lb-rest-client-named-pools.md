@@ -65,7 +65,7 @@ client.get().uri("https://catalog-resource/api/catalog/bulk").retrieve().body(Js
 
 ### 4.1 `NamedRestClientRegistrar`
 
-和 `NamedHttpComponentRegistrar` 同一个结构（`static @Bean` 的 `BeanDefinitionRegistryPostProcessor`，
+和 `NamedHttpComponentRegistrar`（2026-11-30 起已弃用、默认关闭）同一个结构（`static @Bean` 的 `BeanDefinitionRegistryPostProcessor`，
 原因见 `camel-http-per-endpoint-pools.md` §10.1）：
 
 1. `names(environment)`：用 `Binder` 读 `creed.partner.rest-clients` 的键，名字不符合 `[a-z][a-z0-9-]*`

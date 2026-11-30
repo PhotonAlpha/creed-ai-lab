@@ -1,19 +1,14 @@
 package com.creed.simple.config;
 
-import com.creed.metrics.ConnectionPoolMetrics;
 import com.creed.simple.lb.HttpPoolProperties;
 import com.creed.simple.lb.LoadBalancerRoutePlanner;
-import com.creed.simple.lb.PoolMetricNames;
-import com.creed.simple.lb.RestClientSuppliers;
+import com.creed.simple.lb.ManagedHttpClientPool;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
-import io.micrometer.core.instrument.MeterRegistry;
-import io.micrometer.core.instrument.binder.MeterBinder;
 import io.micrometer.observation.ObservationRegistry;
 import org.apache.camel.Endpoint;
 import org.apache.camel.component.http.HttpComponent;
 import org.apache.hc.client5.http.impl.ChainElement;
 import org.apache.hc.client5.http.impl.DefaultConnectionKeepAliveStrategy;
-import org.apache.hc.client5.http.impl.IdleConnectionEvictor;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.client5.http.observation.ObservingOptions;
 import org.apache.hc.client5.http.observation.impl.ObservationClassicExecInterceptor;
@@ -39,8 +34,9 @@ import java.util.regex.Pattern;
  * keep-alive strategy and exec chain (Logbook outermost, circuit breaker right outside RETRY, observation inside RETRY,
  * lbAudit innermost) and differ only in their pool, timeouts and whether the breaker is on.
  *
- * <p>Each component owns its whole pool stack ({@link PooledHttpComponent}): the pool, its idle / expired sweep and
- * its gauges. One Spring bean per component, one lifecycle - Camel's.
+ * <p>A component's pool, its sweep and its gauges are a Spring {@link ManagedHttpClientPool} bean, which a RestTemplate /
+ * RestClient may share for now - for {@code CamelConfig}'s hand-written components and the deprecated registrar's
+ * alike. See {@link PooledHttpComponent} for what Camel's stop does to it.
  */
 public final class CamelHttpComponents {
 
@@ -63,7 +59,7 @@ public final class CamelHttpComponents {
     }
 
     /**
-     * The collaborators every component shares; built by {@link NamedHttpComponentRegistrar}.
+     * The collaborators every component shares; built by {@code CamelConfig.ManualHttpComponents} (or the deprecated {@link NamedHttpComponentRegistrar}).
      *
      * @param circuitBreakers where {@link CircuitBreakerExecHandler} takes its breakers; {@code null} = no breaker on
      *                        this component ({@code circuit-breaker.enabled: false})
@@ -95,15 +91,14 @@ public final class CamelHttpComponents {
     }
 
     /**
-     * The default component ({@code http} / {@code https}): {@code https://<service-id>/...} as before. Its gauges keep
-     * the family's base tag ({@code camelHttpPool}): the dashboards filter on it.
+     * The default component ({@code http} / {@code https}): {@code https://<service-id>/...} as before.
      *
-     * @param pool owned from here on: closed by the component's {@code doStop()}
+     * @param pool a Spring {@link ManagedHttpClientPool} bean's (which sweeps it, publishes its gauges and closes it);
+     *             a RestTemplate / RestClient may share it
      */
     public static PooledHttpComponent create(PoolingHttpClientConnectionManager pool, HttpPoolProperties props,
                                              Shared shared) {
-        return configure(new PooledHttpComponent(null, pool, props, PoolMetricNames.of(PoolMetricNames.CAMEL_HTTP)),
-                DEFAULT_NAME, pool, props, shared);
+        return configure(new PooledHttpComponent(null), DEFAULT_NAME, pool, props, shared);
     }
 
     /**
@@ -111,11 +106,12 @@ public final class CamelHttpComponents {
      * camel-http decides TLS by {@code uri.startsWith("https")} ({@code HttpHelper.isSecureConnection}), so
      * {@code catalog-bulk://catalog-resource/...} would silently go out as plain HTTP to an mTLS server - refused here
      * at endpoint creation instead.
+     *
+     * @param pool as for {@link #create}
      */
     public static PooledHttpComponent createNamed(String name, PoolingHttpClientConnectionManager pool,
                                                   HttpPoolProperties props, Shared shared) {
-        return configure(new PooledHttpComponent(name, pool, props, PoolMetricNames.of(PoolMetricNames.CAMEL_HTTP, name)),
-                name, pool, props, shared);
+        return configure(new PooledHttpComponent(name), name, pool, props, shared);
     }
 
     private static PooledHttpComponent configure(PooledHttpComponent component, String name,
@@ -204,32 +200,24 @@ public final class CamelHttpComponents {
     }
 
     /**
-     * A camel-http component that owns its pool stack, so nothing about a pool lives outside it:
-     * <ul>
-     *   <li>the pool - {@code HttpComponent.doStop()} closes the one it was handed (endpoints mark it
-     *       {@code connectionManagerShared} and never close it themselves);</li>
-     *   <li>the idle / expired sweep - started in {@code doStart()}, shut down in {@code doStop()} before the pool
-     *       closes. Needed at all because {@code HttpClientBuilder.evictIdleConnections()} is a no-op on a shared pool.
-     *       A component no route ever resolves is never started, so it has no sweep - and no connections to sweep;</li>
-     *   <li>the gauges - a {@link MeterBinder}, so Boot's metrics auto-configuration binds it like any binder bean.</li>
-     * </ul>
-     * A named one ({@code requiredProtocolFor != null}) also refuses {@code name://host/...}: the endpoint must say
+     * A camel-http component on a pool Spring manages: the pool, its idle / expired sweep and its gauges are a
+     * {@link ManagedHttpClientPool} bean, closed by Spring (after this component - it depends on it).
+     *
+     * <p>Not prevented: {@code HttpComponent.doStop()} closes the pool it holds, so when Camel stops (only at context
+     * shutdown here - no Camel JMX, no {@code removeComponent}) the pool closes a moment before Spring closes it again
+     * ({@code PoolingHttpClientConnectionManager.close()} is idempotent). Accepted (2026-12-01): a RestTemplate on the
+     * same pool is a transition, everything moves to camel-http; the cost is a RestTemplate call still in flight during
+     * shutdown failing with "Connection pool shut down".
+     *
+     * <p>A named one ({@code requiredProtocolFor != null}) refuses {@code name://host/...}: the endpoint must say
      * {@code name:https://...} or {@code name:http://...}.
      */
-    public static final class PooledHttpComponent extends HttpComponent implements MeterBinder {
+    public static final class PooledHttpComponent extends HttpComponent {
 
         private final String requiredProtocolFor;
-        private final PoolingHttpClientConnectionManager pool;
-        private final HttpPoolProperties props;
-        private final ConnectionPoolMetrics metrics;
-        private IdleConnectionEvictor evictor;
 
-        PooledHttpComponent(String requiredProtocolFor, PoolingHttpClientConnectionManager pool,
-                            HttpPoolProperties props, String metricName) {
+        PooledHttpComponent(String requiredProtocolFor) {
             this.requiredProtocolFor = requiredProtocolFor;
-            this.pool = pool;
-            this.props = props;
-            this.metrics = new ConnectionPoolMetrics(pool, metricName);
         }
 
         @Override
@@ -240,33 +228,6 @@ public final class CamelHttpComponents {
                         + requiredProtocolFor + ":http://...); '" + uri + "' would be sent as plain HTTP");
             }
             return super.createEndpoint(uri, remaining, parameters);
-        }
-
-        @Override
-        public void doStart() throws Exception {
-            super.doStart();
-            // a new one per start: a Thread cannot be restarted, and a stopped component may be started again
-            evictor = RestClientSuppliers.evictorFor(pool, props);
-            evictor.start();
-        }
-
-        @Override
-        public void doStop() throws Exception {
-            if (evictor != null) {
-                evictor.shutdown();
-                evictor = null;
-            }
-            super.doStop();
-        }
-
-        @Override
-        public void bindTo(MeterRegistry registry) {
-            metrics.bindTo(registry);
-        }
-
-        /** For tests: whether the idle / expired sweep is running. */
-        boolean isEvictorRunning() {
-            return evictor != null && evictor.isRunning();
         }
     }
 }

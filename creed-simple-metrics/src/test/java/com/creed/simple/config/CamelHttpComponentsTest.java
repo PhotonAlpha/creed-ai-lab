@@ -55,6 +55,8 @@ class CamelHttpComponentsTest {
     @AfterEach
     void stop() {
         camel.stop();
+        defaultPool.close();
+        bulkPool.close();
     }
 
     @Test
@@ -88,6 +90,7 @@ class CamelHttpComponentsTest {
 
         // a closed pool refuses every lease ("Connection pool shut down")
         assertThatNoException().isThrownBy(() -> leaseAndRelease(bulkPool));
+        // stopping Camel does (HttpComponent.doStop) - accepted, Spring's close afterwards is a no-op
         camel.stop();
         assertThatThrownBy(() -> leaseAndRelease(bulkPool)).isInstanceOf(IllegalStateException.class);
     }
