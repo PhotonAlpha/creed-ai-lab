@@ -45,6 +45,9 @@ mvn -pl <module> spring-boot:run -Dspring-boot.run.profiles=primary \
   tree, so writing there needs no approval prompt.
 - Monitoring: `docker compose -f monitoring/docker-compose.yml up -d` (Grafana 3000, Prometheus 9090,
   collector 4318/8889, Tempo 3200, Loki 3100).
+- JDK17 → JDK21 branch sync: `.support/branch-sync/sync.sh --source <jdk17> --target <jdk21> daily` (shadow branch +
+  OpenRewrite, `rewrite.yml` + own Java recipes in `recipes/`, `--optional powermock`; run record JSON / `SYNC_PSQL`).
+  Design, steps and pitfalls: `.support/branch-sync/README.md`.
 
 ## 3. Modules & ports
 

@@ -1,0 +1,202 @@
+# JDK17 / Boot 3 / Camel 3 / Jackson 2  ->  JDK21 / Boot 4.1 / Camel 4 / Jackson 3
+# Run on the WHOLE jdk17 tree every day; the output is the shadow branch. Every version here is pinned:
+# the same input must give the same output, or the daily merge fills with noise.
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.Jdk17ToJdk21
+displayName: creed JDK17 branch -> JDK21 branch
+recipeList:
+  - com.creed.sync.LocalRules                               # first: some undo legacy workarounds the others would migrate
+  - org.openrewrite.java.migrate.UpgradeToJava21
+  - org.apache.camel.upgrade.CamelMigrationRecipe          # 3.x -> 4.23.0, Java API + <routes> XML + poms
+  - org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0 # 3.5 -> 4.0.x (no 4.1 recipe yet)
+  - org.openrewrite.java.jackson.UpgradeJackson_2_3
+  - com.creed.sync.CommonsLang                              # lang 2 -> lang3, lang3 3.17 (Boot 3.5) -> 3.20 (Boot 4.1)
+  - com.creed.sync.CamelSpringXml                           # what the Camel recipes leave in <camelContext>
+  - com.creed.sync.Boot41Relocations                        # classes Boot 4.1 / Security 7 moved, no recipe covers
+  - com.creed.sync.Boot4Config                              # config: an upstream recipe bug + Jackson 3 defaults
+  - com.creed.sync.PinVersions                              # last: the exact versions the jdk21 branch runs
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.CamelSpringXml
+displayName: Camel 3 -> 4 renames in classic <camelContext> Spring XML
+description: >-
+  camel-upgrade-recipes' XmlDslRecipe only looks at /routes/route (the XML IO DSL); a <camelContext> inside
+  Spring <beans> is untouched. Element diff of camel-spring.xsd 3.22.4 vs 4.23.0.
+recipeList:
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/roundRobin", newName: roundRobinLoadBalancer }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/random", newName: randomLoadBalancer }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/failover", newName: failoverLoadBalancer }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/sticky", newName: stickyLoadBalancer }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/topic", newName: topicLoadBalancer }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/weighted", newName: weightedLoadBalancer }
+  # <inOnly uri=x/> / <inOut uri=x/> are gone: <to uri=x pattern="InOnly|InOut"/>. Attribute first, then rename.
+  - org.openrewrite.xml.AddTagAttribute: { elementName: "//inOnly", attributeName: pattern, newValue: InOnly }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//inOnly", newName: to }
+  - org.openrewrite.xml.AddTagAttribute: { elementName: "//inOut", attributeName: pattern, newValue: InOut }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//inOut", newName: to }
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.LocalRules
+displayName: creed-specific mechanical fixes
+recipeList:
+  # Camel 3 on Boot 3 needed javax JAXB pinned next to it; Camel 4 is jakarta and Boot 4 manages it
+  - org.openrewrite.maven.RemoveDependency: { groupId: javax.xml.bind, artifactId: jaxb-api }
+  - org.openrewrite.maven.RemoveDependency: { groupId: com.sun.xml.bind, artifactId: jaxb-impl }
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.Boot41Relocations
+displayName: Types moved in Boot 4.1 / Spring Security 7 that UpgradeSpringBoot_4_0 leaves behind
+description: >-
+  Each entry was a compile error after the first run (2026-11-30) and has the same fix on master-jdk21.
+  A manual fix that is a pure rename belongs here, not on the jdk21 branch: here it can never conflict.
+recipeList:
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.springframework.boot.actuate.metrics.MetricsEndpoint
+      newFullyQualifiedTypeName: org.springframework.boot.micrometer.metrics.actuate.endpoint.MetricsEndpoint
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.springframework.boot.http.client.ClientHttpRequestFactorySettings
+      newFullyQualifiedTypeName: org.springframework.boot.http.client.HttpClientSettings
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.springframework.security.oauth2.server.authorization.config.annotation.web.configuration.OAuth2AuthorizationServerConfiguration
+      newFullyQualifiedTypeName: org.springframework.security.config.annotation.web.configuration.OAuth2AuthorizationServerConfiguration
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.springframework.security.oauth2.server.authorization.config.annotation.web.configurers.OAuth2AuthorizationServerConfigurer
+      newFullyQualifiedTypeName: org.springframework.security.config.annotation.web.configurers.oauth2.server.authorization.OAuth2AuthorizationServerConfigurer
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.Boot4Config
+displayName: application.yml after the Boot recipes
+recipeList:
+  # UpgradeSpringBoot_4_0 runs the whole chain down to 2.2, whose `logging.file -> logging.file.name`
+  # (except: [.+]) still fires on a nested YAML `logging: file: path:` and turns it into
+  # logging.file.name.path - compiles, starts, and silently logs to the default place. Put it back.
+  - org.openrewrite.java.spring.ChangeSpringPropertyKey:
+      oldPropertyKey: logging.file.name.path
+      newPropertyKey: logging.file.path
+  # Jackson 3 turns on FAIL_ON_NULL_FOR_PRIMITIVES & co.: a JSON body without a boolean becomes a 400.
+  # Every Boot app on the jdk21 side keeps the Jackson 2 defaults (CLAUDE.md, Spring Boot 4 module split).
+  - org.openrewrite.yaml.MergeYaml:
+      key: $
+      yaml: |
+        spring:
+          jackson:
+            use-jackson2-defaults: true
+      filePattern: '**/src/main/resources/application.yml'
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.CommonsLang
+displayName: Commons Lang 2 -> lang3, and the lang3 3.17 -> 3.20 deprecations
+description: >-
+  Boot 3.5 manages commons-lang3 3.17.0, Boot 4.1 3.20.0. Nothing public was removed in between (jar diff,
+  2026-12-01), but 90 members were deprecated; the ones with a replacement are rewritten here. commons-lang 2.x
+  (org.apache.commons.lang) is not managed by either Boot and moves to lang3 first.
+recipeList:
+  - com.creed.sync.CommonsLang2To3
+  - com.creed.sync.lang3.StringUtilsToStrings              # Java recipe: .support/branch-sync/recipes
+  - org.openrewrite.java.ChangeMethodName:                 # 3.18: defaultIfNull -> getIfNull
+      methodPattern: org.apache.commons.lang3.ObjectUtils defaultIfNull(..)
+      newMethodName: getIfNull
+  - org.openrewrite.java.ChangeMethodTargetToStatic:       # 3.18: NumberUtils.compare(x, y) -> the JDK's
+      methodPattern: org.apache.commons.lang3.math.NumberUtils compare(int, int)
+      fullyQualifiedTargetTypeName: java.lang.Integer
+  - org.openrewrite.java.ChangeMethodTargetToStatic:
+      methodPattern: org.apache.commons.lang3.math.NumberUtils compare(long, long)
+      fullyQualifiedTargetTypeName: java.lang.Long
+  - org.openrewrite.java.ChangeMethodTargetToStatic:
+      methodPattern: org.apache.commons.lang3.math.NumberUtils compare(short, short)
+      fullyQualifiedTargetTypeName: java.lang.Short
+  - org.openrewrite.java.ChangeMethodTargetToStatic:
+      methodPattern: org.apache.commons.lang3.math.NumberUtils compare(byte, byte)
+      fullyQualifiedTargetTypeName: java.lang.Byte
+  - org.openrewrite.apache.commons.lang3.MigrateSystemUtilsDeprecations  # SystemUtils.LINE_SEPARATOR & co.
+  - org.openrewrite.apache.commons.lang3.UseStandardCharsets             # CharEncoding -> StandardCharsets
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.CommonsLang2To3
+displayName: commons-lang 2.x -> commons-lang3, versions pinned
+description: >-
+  org.openrewrite.apache.commons.lang.UpgradeApacheCommonsLang_2_3 (rewrite-apache 2.30.0) step for step, except
+  that it asks for commons-lang3 "3.x" and commons-text "1.x" - the newest at run time, so the same jdk17 commit
+  would rewrite differently once a new release ships. Here: lang3 left to Boot's BOM, commons-text 1.15.0.
+recipeList:
+  - org.openrewrite.java.dependencies.ChangeDependency:
+      oldGroupId: commons-lang
+      oldArtifactId: commons-lang
+      newGroupId: org.apache.commons
+      newArtifactId: commons-lang3
+      newVersion: 3.20.0
+  - org.openrewrite.maven.RemoveRedundantDependencyVersions:   # Boot's BOM owns the lang3 version
+      groupPattern: org.apache.commons
+      artifactPattern: commons-lang3
+      onlyIfManagedVersionIs: ANY
+  - org.openrewrite.java.dependencies.AddDependency:
+      groupId: org.apache.commons
+      artifactId: commons-text
+      version: 1.15.0
+      onlyIfUsing: org.apache.commons.lang.WordUtils
+      acceptTransitive: true
+  - org.openrewrite.java.dependencies.AddDependency:
+      groupId: org.apache.commons
+      artifactId: commons-text
+      version: 1.15.0
+      onlyIfUsing: org.apache.commons.lang3.text.*
+      acceptTransitive: true
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.apache.commons.lang.WordUtils
+      newFullyQualifiedTypeName: org.apache.commons.text.WordUtils
+  - org.openrewrite.java.ChangePackage:
+      oldPackageName: org.apache.commons.lang3.text
+      newPackageName: org.apache.commons.text
+      recursive: true
+  - org.openrewrite.java.ChangePackage:
+      oldPackageName: org.apache.commons.lang
+      newPackageName: org.apache.commons.lang3
+      recursive: true
+  - org.openrewrite.java.ChangeMethodName:
+      methodPattern: org.apache.commons.lang3.exception.ExceptionUtils getFullStackTrace(..)
+      newMethodName: getStackTrace
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.apache.commons.lang3.NullArgumentException
+      newFullyQualifiedTypeName: java.lang.NullPointerException
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.PinVersions
+displayName: Versions the jdk21 branch runs
+recipeList:
+  - org.openrewrite.maven.ChangePropertyValue: { key: java.version, newValue: "21" }
+  - org.openrewrite.maven.ChangePropertyValue: { key: spring-boot.version, newValue: 4.1.1 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: spring-cloud.version, newValue: 2025.1.3 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: camel.version, newValue: 4.23.0 }
+---
+# ============================================================================================================
+# OPTIONAL recipes: never part of com.creed.sync.Jdk17ToJdk21. Enabled per run with `sync.sh --optional <name>`
+# (or SYNC_OPTIONAL), run BEFORE it; the shadow commit records which ones ran (Optional-Recipes trailer).
+# Without powermock, PowerMock code is NOT left alone: UpgradeSpringBoot_4_0 reaches ReplacePowerMockito through
+# Boot 2.4's JUnit 4 -> 5 step and, in that order, deletes mockStatic(..) outright (see docs, 7.4).
+# ============================================================================================================
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.optional.PowerMockToMockito5
+displayName: (optional, `--optional powermock`) PowerMock + JUnit 4 -> Mockito 5 + JUnit 5 / 6
+description: >-
+  Runs on the JDK17 code before the base recipe. rewrite-testing-frameworks 3.44.0 does most of it (mockStatic -> MockedStatic fields closed in @AfterEach, stubbing ->
+  mocked.when(() -> ..), Whitebox -> reflection, runners and annotations). Three of its outputs do not compile
+  (tmp/powermock-poc, 2026-12-01): verifyStatic is left as it was, doNothing().when(X.class, "m") becomes a
+  non-existent Mockito call, and whenNew(..).thenReturn(prebuiltMock) loses the mock's declaration. The
+  com.creed.sync.powermock.* recipes (.support/branch-sync/recipes) close those. Private-method stubbing has no
+  Mockito equivalent and stays a compile error with a comment: refactor on the source branch.
+recipeList:
+  - com.creed.sync.powermock.WhenNewWithPrebuiltMock          # BEFORE: the upstream recipe drops the mock's declaration
+  - org.openrewrite.java.testing.mockito.Mockito1to5Migration   # includes ReplacePowerMockito
+  - org.openrewrite.java.testing.junit5.JUnit4to5Migration
+  - com.creed.sync.powermock.VerifyStaticToMockedStaticVerify  # AFTER: needs the MockedStatic<X> the upstream created
+  - com.creed.sync.powermock.RemoveStaticDoNothing             # AFTER: same
+  - org.openrewrite.java.testing.junit6.JUnit5to6Migration      # Boot 4.1 manages Jupiter 6.0.3
+  # the upstream recipes write "newest on the day" versions (mockito-core 5.25.0, junit-jupiter 5.14.5 on 2026-12-01):
+  # not deterministic, and not what Boot 4.1 manages (Mockito 5.23.0, Jupiter 6.0.3) - leave them to the BOM
+  - org.openrewrite.maven.RemoveRedundantDependencyVersions:
+      groupPattern: org.mockito
+      onlyIfManagedVersionIs: ANY
+  - org.openrewrite.maven.RemoveRedundantDependencyVersions:
+      groupPattern: org.junit*
+      onlyIfManagedVersionIs: ANY
