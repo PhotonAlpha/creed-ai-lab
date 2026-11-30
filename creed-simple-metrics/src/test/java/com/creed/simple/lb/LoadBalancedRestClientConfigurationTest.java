@@ -38,7 +38,7 @@ class LoadBalancedRestClientConfigurationTest {
     @Mock
     private SslBundles sslBundles;
 
-    /** No TLS part registered, as in every profile but sit: the pools fall back to ClientTlsPolicy.STRICT. */
+    /** No ClientTlsPolicy bean, as in every profile but sit: the pools fall back to ClientTlsPolicy.STRICT. */
     private static final DefaultListableBeanFactory NO_TLS_PARTS = new DefaultListableBeanFactory();
 
     private static PartnerProps propsWithBundle(String bundleName) {

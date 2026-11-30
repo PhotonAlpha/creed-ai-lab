@@ -1,6 +1,5 @@
 package com.creed.simple.lb;
 
-import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.boot.ssl.SslBundle;
@@ -26,8 +25,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * Which {@link ClientTlsPolicy} the pools get per profile - strict unless {@code sit} is active (and {@code prod} is
- * not), strict with no bean at all - each of its three parts pluggable on its own, and what the SSLContext reads from
- * the bundle. No PKI: bundles and trust managers are mocks.
+ * not), strict with no bean at all, one registered policy replacing it whole - and what the SSLContext reads from the
+ * bundle. No PKI: bundles and trust managers are mocks.
  */
 class ClientTlsPolicyTest {
 
@@ -40,22 +39,19 @@ class ClientTlsPolicyTest {
     }
 
     @Test
-    void withoutSitNoPartIsRegistered() {
+    void withoutSitNoPolicyIsRegistered() {
         runner.withPropertyValues("spring.profiles.active=primary").run(ctx -> {
-            assertThat(ctx).doesNotHaveBean(ClientSslContextProvider.class)
-                    .doesNotHaveBean(ClientTrustStrategy.class)
-                    .doesNotHaveBean(ClientHostnameVerifierProvider.class);
+            assertThat(ctx).doesNotHaveBean(ClientTlsPolicy.class);
             assertThat(ClientTlsPolicy.resolve(ctx)).isSameAs(ClientTlsPolicy.STRICT);
         });
     }
 
     @Test
-    void sitRelaxesTrustAndHostnameButKeepsTheBundleSslContext() {
+    void sitRegistersOneRelaxedPolicy() {
         runner.withPropertyValues("spring.profiles.active=primary,sit").run(ctx -> {
-            ClientTlsPolicy policy = ClientTlsPolicy.resolve(ctx);
-            assertThat(policy.sslContext()).isSameAs(ClientSslContextProvider.BUNDLE);
-            assertThat(policy.trustStrategy()).isNotSameAs(ClientTrustStrategy.STRICT);
-            assertThat(policy.hostnameVerifier().hostnameVerifier()).isSameAs(NoopHostnameVerifier.INSTANCE);
+            assertThat(ctx).hasSingleBean(ClientTlsPolicy.class);
+            assertThat(ClientTlsPolicy.resolve(ctx)).isSameAs(ctx.getBean(ClientTlsPolicy.class))
+                    .isNotSameAs(ClientTlsPolicy.STRICT);
         });
     }
 
@@ -66,16 +62,11 @@ class ClientTlsPolicyTest {
     }
 
     @Test
-    void eachPartIsPluggableOnItsOwn() {
-        ClientSslContextProvider custom = (bundle, trust) -> null;
+    void aRegisteredPolicyReplacesStrictWhole() {
+        ClientTlsPolicy custom = bundle -> null;
         new ApplicationContextRunner()
-                .withBean(ClientSslContextProvider.class, () -> custom)
-                .run(ctx -> {
-                    ClientTlsPolicy policy = ClientTlsPolicy.resolve(ctx);
-                    assertThat(policy.sslContext()).isSameAs(custom);
-                    assertThat(policy.trustStrategy()).isSameAs(ClientTrustStrategy.STRICT);
-                    assertThat(policy.hostnameVerifier()).isSameAs(ClientHostnameVerifierProvider.STRICT);
-                });
+                .withBean(ClientTlsPolicy.class, () -> custom)
+                .run(ctx -> assertThat(ClientTlsPolicy.resolve(ctx)).isSameAs(custom));
     }
 
     @Test
@@ -90,7 +81,7 @@ class ClientTlsPolicyTest {
     }
 
     @Test
-    void aPluggedTrustStrategyWrapsTheBundlesTrustManagers() {
+    void sitPolicyBuildsOnTheBundlesManagersWithItsTrustManagersWrapped() {
         X509ExtendedTrustManager truststore = mock(X509ExtendedTrustManager.class);
         SslManagerBundle managers = mock(SslManagerBundle.class);
         when(managers.getKeyManagers()).thenReturn(new KeyManager[0]);
@@ -99,11 +90,13 @@ class ClientTlsPolicyTest {
         when(bundle.getManagers()).thenReturn(managers);
         when(bundle.getProtocol()).thenReturn("TLS");
 
-        SSLContext ctx = ClientSslContextProvider.BUNDLE.sslContext(bundle, (chain, authType) -> true);
+        assertThat(new SitRelaxedTlsConfiguration().sitRelaxedTlsPolicy().tlsStrategy(bundle)).isNotNull();
 
-        assertThat(ctx.getProtocol()).isEqualTo("TLS");
+        // the bundle's key managers + truststore, not a second keystore load and not its strict context
         verify(bundle, never()).createSslContext();
+        verify(bundle).getProtocol();
         verify(managers).getKeyManagers();
+        verify(managers).getTrustManagers();
     }
 
     @Test
@@ -119,7 +112,7 @@ class ClientTlsPolicyTest {
         verify(truststore, never()).checkServerTrusted(any(X509Certificate[].class), anyString());
 
         var strict = (X509ExtendedTrustManager) TrustStrategyTrustManager.wrap(
-                new TrustManager[] {truststore}, ClientTrustStrategy.STRICT)[0];
+                new TrustManager[] {truststore}, (c, a) -> false)[0];
         assertThatThrownBy(() -> strict.checkServerTrusted(chain, "RSA"))
                 .isInstanceOf(CertificateException.class).hasMessage("not in truststore");
     }

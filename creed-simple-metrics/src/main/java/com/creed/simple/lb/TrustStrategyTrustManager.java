@@ -13,7 +13,7 @@ import java.security.cert.X509Certificate;
 /**
  * A trust manager that asks a {@link TrustStrategy} first and falls through to the real one when it says
  * {@code false} - what hc5's {@code SSLContextBuilder} does internally, but around Spring's bundle managers, so
- * {@link ClientSslContextProvider#BUNDLE} keeps the bundle's protocol, key alias and truststore. Extended, so JSSE does
+ * {@link SitRelaxedTlsConfiguration}'s policy keeps the bundle's protocol, key alias and truststore. Extended, so JSSE does
  * not wrap it in its own adapter; client-side checks are passed straight through.
  */
 final class TrustStrategyTrustManager extends X509ExtendedTrustManager {

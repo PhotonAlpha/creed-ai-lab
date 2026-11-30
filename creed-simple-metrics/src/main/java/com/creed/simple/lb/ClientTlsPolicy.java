@@ -2,33 +2,35 @@ package com.creed.simple.lb;
 
 import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
 import org.apache.hc.client5.http.ssl.HostnameVerificationPolicy;
+import org.apache.hc.client5.http.ssl.HttpsSupport;
 import org.apache.hc.client5.http.ssl.TlsSocketStrategy;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.ssl.SslBundle;
 
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.SSLContext;
+
 /**
- * How an outbound pool turns the client {@link SslBundle} into a TLS strategy - three independent, pluggable parts:
- * <ul>
- *   <li>{@link ClientSslContextProvider} - how the {@code SSLContext} is built (default {@code BUNDLE}: the bundle's
- *       keystore + truststore);</li>
- *   <li>{@link ClientTrustStrategy} - which server certificates are accepted before the truststore is asked
- *       (default {@code STRICT}: none, the truststore decides);</li>
- *   <li>{@link ClientHostnameVerifierProvider} - the host-name check (default {@code STRICT}: SAN must match).</li>
- * </ul>
- * Every pool built by {@link RestClientSuppliers} goes through one.
+ * How an outbound pool turns the client {@link SslBundle} into a TLS strategy - SSLContext, trust and host-name check
+ * decided together, in one place. Every pool built by {@link RestClientSuppliers} goes through one.
  *
- * <p><strong>Strict is not a bean, it is the fallback</strong> of {@link #resolve}: each part is looked up through an
- * {@link ObjectProvider} and is its default constant when nothing is registered. The only registered implementations
- * are {@link SitRelaxedTlsConfiguration}'s, under {@code @Profile("sit & !prod")} - so a missing profile, a typo or a
- * test context that did not scan that class all end up strict, never relaxed and never failing for want of a bean.
- * Don't add {@code @Profile("!sit")} strict beans: two mutually exclusive beans make the safe side depend on the profile
- * expression being right too. Two beans of one part (neither {@code @Primary}) fail startup - on purpose, nothing
- * should guess between trust settings.
+ * <p>One replaceable unit, not three: the parts were pluggable separately (SSLContext provider / trust strategy /
+ * host-name verifier), but the only replacement ever registered - {@link SitRelaxedTlsConfiguration} - changes trust
+ * and host name together, and a context provider that ignored the trust strategy silently dropped it. Replace the whole
+ * policy with one {@code ClientTlsPolicy} bean.
+ *
+ * <p><strong>Strict is not a bean, it is the fallback</strong> of {@link #resolve}: with no bean registered the pools
+ * get {@link #STRICT}. The only registered implementation is {@link SitRelaxedTlsConfiguration}'s, under
+ * {@code @Profile("sit & !prod")} - so a missing profile, a typo or a test context that did not scan that class all end
+ * up strict, never relaxed and never failing for want of a bean. Don't add a {@code @Profile("!sit")} strict bean: two
+ * mutually exclusive beans make the safe side depend on the profile expression being right too. Two policy beans
+ * (neither {@code @Primary}) fail startup - on purpose, nothing should guess between trust settings.
  */
-public record ClientTlsPolicy(ClientSslContextProvider sslContext,
-                              ClientTrustStrategy trustStrategy,
-                              ClientHostnameVerifierProvider hostnameVerifier) {
+@FunctionalInterface
+public interface ClientTlsPolicy {
+
+    TlsSocketStrategy tlsStrategy(SslBundle bundle);
 
     /**
      * The bundle's own context (Creed CA truststore), nothing trusted beyond it, and the default host-name check
@@ -36,34 +38,29 @@ public record ClientTlsPolicy(ClientSslContextProvider sslContext,
      * ({@code LoadBalancerRoutePlanner} builds the route from it), not the service-id - {@code CA-Generation.sh} signs
      * {@code DNS:<name>,DNS:localhost}, so an instance registered by IP or by another host name fails the handshake.
      */
-    public static final ClientTlsPolicy STRICT = new ClientTlsPolicy(ClientSslContextProvider.BUNDLE,
-            ClientTrustStrategy.STRICT, ClientHostnameVerifierProvider.STRICT);
+    ClientTlsPolicy STRICT = bundle -> tlsStrategy(bundle.createSslContext(), HttpsSupport.getDefaultHostnameVerifier());
 
-    public TlsSocketStrategy tlsStrategy(SslBundle bundle) {
+    /**
+     * The one way a policy builds its strategy. {@code CLIENT}: only {@code hostnameVerifier} decides, no JSSE endpoint
+     * identification - otherwise a relaxed verifier would still be overruled by JSSE's own check. Pass hc5's verifier
+     * objects themselves (not a lambda): hc5 calls {@code verify(host, X509Certificate)} on an
+     * {@code HttpClientHostnameVerifier} and keeps its failure message (which SAN did not match).
+     */
+    static TlsSocketStrategy tlsStrategy(SSLContext sslContext, HostnameVerifier hostnameVerifier) {
         return ClientTlsStrategyBuilder.create()
-                .setSslContext(sslContext.sslContext(bundle, trustStrategy))
-                // Explicit, not the builder's default: CLIENT = only the verifier below decides, no JSSE endpoint
-                // identification - otherwise a relaxed verifier would still be overruled by JSSE's own check.
+                .setSslContext(sslContext)
                 .setHostVerificationPolicy(HostnameVerificationPolicy.CLIENT)
-                .setHostnameVerifier(hostnameVerifier.hostnameVerifier())
+                .setHostnameVerifier(hostnameVerifier)
                 .buildClassic();
     }
 
-    /** Each registered part (profile {@code sit}), else that part's default; all three default = {@link #STRICT}. */
-    public static ClientTlsPolicy resolve(ObjectProvider<ClientSslContextProvider> sslContext,
-                                          ObjectProvider<ClientTrustStrategy> trustStrategy,
-                                          ObjectProvider<ClientHostnameVerifierProvider> hostnameVerifier) {
-        ClientTlsPolicy policy = new ClientTlsPolicy(
-                sslContext.getIfAvailable(() -> ClientSslContextProvider.BUNDLE),
-                trustStrategy.getIfAvailable(() -> ClientTrustStrategy.STRICT),
-                hostnameVerifier.getIfAvailable(() -> ClientHostnameVerifierProvider.STRICT));
-        return policy.equals(STRICT) ? STRICT : policy;
+    /** The registered policy (profile {@code sit}), else {@link #STRICT}. */
+    static ClientTlsPolicy resolve(ObjectProvider<ClientTlsPolicy> policy) {
+        return policy.getIfAvailable(() -> STRICT);
     }
 
-    /** {@link #resolve(ObjectProvider, ObjectProvider, ObjectProvider)} from a {@link BeanFactory}. */
-    public static ClientTlsPolicy resolve(BeanFactory beanFactory) {
-        return resolve(beanFactory.getBeanProvider(ClientSslContextProvider.class),
-                beanFactory.getBeanProvider(ClientTrustStrategy.class),
-                beanFactory.getBeanProvider(ClientHostnameVerifierProvider.class));
+    /** {@link #resolve(ObjectProvider)} from a {@link BeanFactory}. */
+    static ClientTlsPolicy resolve(BeanFactory beanFactory) {
+        return resolve(beanFactory.getBeanProvider(ClientTlsPolicy.class));
     }
 }
