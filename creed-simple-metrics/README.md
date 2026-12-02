@@ -92,6 +92,11 @@ context path **`/simple`**，不是 `/camel` servlet 映射）与本地验证步
 永远不管。打开前注意它会删掉同一主机上别的应用的 Cookie（Cookie 不按端口隔离）——配置、匹配规则、浏览器删除的原理和限制见
 **[docs/cookie-whitelist.md](docs/cookie-whitelist.md)**。
 
+同样在 `/camel/*` 上还有 **Header 白名单**（`creed.header-whitelist.*`，默认关闭，`CREED_HEADER_WHITELIST_ENABLED=true`）：
+请求、响应各一份名单（glob，不区分大小写），不在名单里的请求头对业务（含 Camel exchange）不可见，业务写出的不在名单里的响应头
+发不出去；分帧头、`Host`、`Cookie` / `Set-Cookie` 永远保留。与 Camel 层 `RestHeaderFilterStrategy` 叠加——响应能出去的是两份
+名单的交集。见 **[docs/header-whitelist.md](docs/header-whitelist.md)**。
+
 ---
 
 # `<camelContext>` Spring XML 在 camel-spring-boot 4.18 下的注意事项

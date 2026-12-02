@@ -236,6 +236,36 @@ creed:
     expire-paths:
       - /
     expire-domains: []   # 例如 .example.com；不写 = 只删 host-only 的
+  # ===== /camel/* 的 Header 白名单（HeaderWhitelistFilter，排在 Cookie 过滤器里面一层）=====
+  # request：不在名单里的请求头，对业务来说不存在（getHeader 为 null，getHeaderNames 里没有；Camel 的 exchange 里也就没有）。
+  # response：业务写出（setHeader / addHeader / int / date）的头不在名单里就丢弃。名字是 glob（* 任意串，? 一个字符），
+  # 永远不区分大小写（HTTP 头名本身不区分）。永远保留、不用写：Content-Type / Content-Length / Transfer-Encoding /
+  # Content-Encoding、请求的 Host、Cookie / Set-Cookie（归 creed.cookie-whitelist 管）。
+  # 默认关。打开前确认 response 覆盖了 creed.camel.rest.headers.outbound-allowed——这里不放行，Camel 那层放行也出不去。
+  header-whitelist:
+    enabled: ${CREED_HEADER_WHITELIST_ENABLED:false}
+    request:
+      - Accept
+      - Accept-Language
+      - User-Agent
+      - Origin
+      - traceparent       # W3C trace context
+      - tracestate
+      - b3                # Zipkin
+      - X-B3-*
+      - X-Request-Id
+      - X-Correlation-Id
+      - X-Channel         # tutorial ArtisanHeaders reads it
+    response:
+      - Cache-Control     # 以下 6 个 = creed.camel.rest.headers.outbound-allowed
+      - Content-Disposition
+      - Location
+      - Retry-After
+      - ETag
+      - Last-Modified
+      - Vary
+      - Content-Language
+      - X-Request-Id
   audit:
     legacy-filter:
       enabled: true

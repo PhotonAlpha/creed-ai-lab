@@ -394,6 +394,20 @@ HANDOFF landmine: cookies ignore ports). Traps, each found the hard way:
   that is gone; don't bring it back for other container-made cookies without that test.
 - `ResponseCookie` renders `Expires=Thu, 1 Jan 1970 ...` (one-digit day) - valid, RFC 6265 parses 1-2 digits.
 
+## Header whitelist (`HeaderWhitelistFilter` + `HeaderWhitelist`, `creed.header-whitelist.*`, 2026-12-02)
+
+`/camel/*`, order `+11` (audit `+0` sees raw, cookie `+10` owns `Cookie`/`Set-Cookie`). Request: non-listed headers
+vanish from `getHeader*`/`getHeaderNames` - camel-servlet copies headers that way, so the exchange never gets them; query
+params are not headers and pass. Response: dropped as written through the header API. Always kept: framing
+(`Content-Type/-Length/-Encoding`, `Transfer-Encoding`), `Host`, cookies. Case-insensitive always (RFC 9110), no switch.
+- **Two layers now**: servlet-level whitelist here + Camel-level `RestHeaderFilterStrategy` (request DENYlist because it
+  also filters query params; response allowlist). Response headers that leave = intersection of both lists.
+- Out of reach: `setContentType`/`sendRedirect` (no header API), outer filters' headers, container commit headers (`Date`).
+- A missing request header reads as `null`, no error - list every header business code relies on (`X-Channel` for the
+  tutorial's `ArtisanHeaders`).
+- `HeaderWhitelistCamelTest` runs a real `CamelHttpTransportServlet` in embedded Tomcat (route from
+  `servlet:/api/echo?servletName=CamelServlet`) - the pattern for any servlet-filter-vs-Camel question.
+
 ## HTTP header size limits (`HttpHeaderSizeCheck`, `docs/http-header-size.md`)
 
 **The Camel REST routes echo every request header into the response** (servlet binding writes the exchange's headers;

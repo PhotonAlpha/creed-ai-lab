@@ -1,12 +1,7 @@
 package com.creed.simple.web.filter;
 
-import org.springframework.util.StringUtils;
-
 import java.util.Collection;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * The cookie names {@link CookieSanitizingFilter} lets through, and how it clears the others in the browser.
@@ -29,8 +24,7 @@ public final class CookieWhitelist {
     private static final CookieWhitelist DISABLED = new CookieWhitelist(false, List.of(), true, false, List.of(), List.of());
 
     private final boolean enabled;
-    private final List<String> names;
-    private final List<Pattern> patterns;
+    private final NamePatterns names;
     private final boolean ignoreCase;
     private final boolean expireInBrowser;
     private final List<String> expirePaths;
@@ -49,12 +43,11 @@ public final class CookieWhitelist {
     public CookieWhitelist(boolean enabled, Collection<String> names, boolean ignoreCase, boolean expireInBrowser,
                            Collection<String> expirePaths, Collection<String> expireDomains) {
         this.enabled = enabled;
-        this.names = clean(names);
+        this.names = NamePatterns.of(names, ignoreCase);
         this.ignoreCase = ignoreCase;
-        this.patterns = this.names.stream().map(n -> glob(n, ignoreCase)).toList();
         this.expireInBrowser = enabled && expireInBrowser;
-        this.expirePaths = clean(expirePaths);
-        this.expireDomains = clean(expireDomains);
+        this.expirePaths = NamePatterns.clean(expirePaths);
+        this.expireDomains = NamePatterns.clean(expireDomains);
     }
 
     public static CookieWhitelist disabled() {
@@ -66,7 +59,7 @@ public final class CookieWhitelist {
     }
 
     public List<String> names() {
-        return names;
+        return names.globs();
     }
 
     public boolean ignoreCase() {
@@ -87,57 +80,15 @@ public final class CookieWhitelist {
 
     /** Is a cookie with this name let through? Always true when disabled, and for {@link #SESSION_COOKIE}. */
     public boolean allows(String cookieName) {
-        if (!enabled || SESSION_COOKIE.equals(cookieName)) {
-            return true;
-        }
-        if (cookieName == null) {
-            return false;
-        }
-        for (Pattern p : patterns) {
-            if (p.matcher(cookieName).matches()) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /** {@code "rum_*"} -> {@code \Qrum_\E.*} */
-    static Pattern glob(String glob, boolean ignoreCase) {
-        StringBuilder regex = new StringBuilder();
-        StringBuilder literal = new StringBuilder();
-        for (char c : glob.toCharArray()) {
-            if (c == '*' || c == '?') {
-                if (!literal.isEmpty()) {
-                    regex.append(Pattern.quote(literal.toString()));
-                    literal.setLength(0);
-                }
-                regex.append(c == '*' ? ".*" : ".");
-            } else {
-                literal.append(c);
-            }
-        }
-        if (!literal.isEmpty()) {
-            regex.append(Pattern.quote(literal.toString()));
-        }
-        return Pattern.compile(regex.toString(), ignoreCase ? Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE : 0);
-    }
-
-    private static List<String> clean(Collection<String> values) {
-        if (values == null) {
-            return List.of();
-        }
-        Set<String> out = new LinkedHashSet<>();
-        for (String v : values) {
-            if (StringUtils.hasText(v)) {
-                out.add(v.trim());
-            }
-        }
-        return List.copyOf(out);
+        return !enabled || SESSION_COOKIE.equals(cookieName) || names.matches(cookieName);
     }
 
     @Override
     public String toString() {
-        return enabled ? "CookieWhitelist" + names + (ignoreCase ? " ignore-case" : " case-sensitive") + (expireInBrowser ? " expire" + expirePaths + expireDomains : "")
-                : "CookieWhitelist[disabled]";
+        if (!enabled) {
+            return "CookieWhitelist[disabled]";
+        }
+        return "CookieWhitelist" + names + (ignoreCase ? " ignore-case" : " case-sensitive")
+                + (expireInBrowser ? " expire" + expirePaths + expireDomains : "");
     }
 }

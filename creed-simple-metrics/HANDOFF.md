@@ -170,6 +170,14 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   `JSESSIONID` is never touched (`CookieWhitelist.SESSION_COOKIE`, listed or not). Default names: `stickyId`. RFC 6265 checks unchanged. Tests: `CookieWhitelistTest`,
   `CookieWhitelistFilterTest`, `CookieWhitelistTomcatTest` (embedded Tomcat, over the wire). Not run against httpd /
   a browser. Doc: `docs/cookie-whitelist.md`.
+- **Header whitelist on `/camel/*`** (2026-12-02, `creed.header-whitelist.*`, **off by default**,
+  `CREED_HEADER_WHITELIST_ENABLED=true`): `HeaderWhitelistFilter` (+ `HeaderWhitelist`; globs via `NamePatterns`, shared
+  with the cookie whitelist; always case-insensitive), order `+11` just inside the cookie filter. Request: a
+  non-whitelisted header does not exist for business code (`getHeader*` / `getHeaderNames`, so not in the Camel exchange
+  either; query parameters untouched). Response: a non-whitelisted header written through the API is dropped. Always
+  kept: framing headers, `Host`, `Cookie` / `Set-Cookie`. Stacks with `RestHeaderFilterStrategy`: response = the
+  intersection of both lists. Tests incl. `HeaderWhitelistCamelTest` (embedded Tomcat + real `CamelHttpTransportServlet`).
+  Not run with the full app's routes. Doc: `docs/header-whitelist.md`.
 - **Cookie-based sticky routing for `payment-resource`** only: the `stickyId` cookie rides the
   outgoing request → `LoadBalancerRoutePlanner`'s three-arg `determineRoute` turns it into a
   `RequestDataContext` → an instance-list supplier that filters on `metadata.stickyId`.
