@@ -1,7 +1,10 @@
 package com.creed.simple.web.config;
 
-import com.creed.simple.web.filter.CookieSanitizingFilter;
 import com.creed.simple.web.filter.AuditLoggingFilter;
+import com.creed.simple.web.filter.CookieSanitizingFilter;
+import com.creed.simple.web.filter.CookieWhitelist;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -17,15 +20,25 @@ import org.springframework.core.Ordered;
  *       sanitized view.</li>
  * </ul>
  * Registering here (not via {@code @Component}) avoids Spring Boot's default "map every {@code Filter}
- * bean to {@code /*}" behaviour.
+ * bean to {@code /*}" behaviour. The cookie whitelist comes from {@code creed.cookie-whitelist}
+ * ({@link CookieWhitelistProperties}).
  */
+@Slf4j
 @Configuration(proxyBeanMethods = false)
+@EnableConfigurationProperties(CookieWhitelistProperties.class)
 public class CookieSanitizingFilterConfiguration {
 
     @Bean
-    FilterRegistrationBean<CookieSanitizingFilter> cookieSanitizingFilter() {
+    FilterRegistrationBean<CookieSanitizingFilter> cookieSanitizingFilter(CookieWhitelistProperties properties) {
+        CookieWhitelist whitelist = properties.toWhitelist();
+        if (whitelist.enabled() && whitelist.names().isEmpty()) {
+            log.warn("creed.cookie-whitelist is enabled with no names: every cookie on /camel/* is dropped"
+                    + (whitelist.expireInBrowser() ? " and expired in the browser" : ""));
+        } else {
+            log.info("cookie sanitizing on /camel/*: RFC 6265 + {}", whitelist);
+        }
         FilterRegistrationBean<CookieSanitizingFilter> registration =
-                new FilterRegistrationBean<>(new CookieSanitizingFilter());
+                new FilterRegistrationBean<>(new CookieSanitizingFilter(whitelist));
         registration.addUrlPatterns("/camel/*");
         registration.setName("cookieSanitizingFilter");
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);

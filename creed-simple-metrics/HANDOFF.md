@@ -162,6 +162,14 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 - **`cookieRelayRestClient` strips `JSESSIONID` from response `Set-Cookie`** (2026-10-13,
   `JsessionIdStrippingInterceptor`, other cookies kept). `POST /camel/api/cookie-relay` therefore
   forwards WSASID only. Unit-tested; not re-run against a live downstream.
+- **Cookie whitelist on `/camel/*`** (2026-12-02, `creed.cookie-whitelist.*`, **off by default**,
+  `CREED_COOKIE_WHITELIST_ENABLED=true`): `CookieSanitizingFilter` (+ `CookieWhitelist`, glob names `*` / `?`,
+  case-insensitive by default - `ignore-case`) drops non-whitelisted cookies from the request (`getCookies()` and the `Cookie` header), answers each
+  with `name=; Max-Age=0` on every `expire-paths` + the context path (+ `expire-domains`, host-only always) so the
+  browser deletes it, and keeps non-whitelisted `Set-Cookie`s the application writes out of the response.
+  `JSESSIONID` is never touched (`CookieWhitelist.SESSION_COOKIE`, listed or not). Default names: `stickyId`. RFC 6265 checks unchanged. Tests: `CookieWhitelistTest`,
+  `CookieWhitelistFilterTest`, `CookieWhitelistTomcatTest` (embedded Tomcat, over the wire). Not run against httpd /
+  a browser. Doc: `docs/cookie-whitelist.md`.
 - **Cookie-based sticky routing for `payment-resource`** only: the `stickyId` cookie rides the
   outgoing request → `LoadBalancerRoutePlanner`'s three-arg `determineRoute` turns it into a
   `RequestDataContext` → an instance-list supplier that filters on `metadata.stickyId`.
@@ -195,6 +203,11 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   it directly, unlike every other module (which pushes via OTLP).
 
 ## Landmines
+
+- **Turning the cookie whitelist on deletes other apps' cookies in the browser.** Cookies are not isolated by port:
+  on `localhost` Grafana's (3000), the frontend's (5173) and every other local app's `Path=/` cookies reach
+  `/simple/camel/*` and get expired. Same in production for sibling apps behind one host name (httpd): list their
+  cookie names too, or set `expire-in-browser: false`. Why it is off by default.
 
 - **Strict TLS checks the resolved instance's host name against the SAN**: `LoadBalancerRoutePlanner` builds the route
   from the chosen instance, so it is `localhost` here, not the service-id. `CA-Generation.sh` signs

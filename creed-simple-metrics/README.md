@@ -87,6 +87,11 @@ httpd 侧最小配置、四个坑（MCMP 端点是 VirtualHost 的 `/` 而不是
 context path **`/simple`**，不是 `/camel` servlet 映射）与本地验证步骤见
 **[docs/mod-cluster-registration.md](docs/mod-cluster-registration.md)**。
 
+`/camel/*` 上可以开启 **Cookie 白名单**（`creed.cookie-whitelist.*`，默认关闭，`CREED_COOKIE_WHITELIST_ENABLED=true`）：
+不在白名单里的 Cookie（名字支持 `*` / `?` 通配）不会进入业务、会在浏览器里被删掉、也不会出现在响应里；`JSESSIONID`
+永远不管。打开前注意它会删掉同一主机上别的应用的 Cookie（Cookie 不按端口隔离）——配置、匹配规则、浏览器删除的原理和限制见
+**[docs/cookie-whitelist.md](docs/cookie-whitelist.md)**。
+
 ---
 
 # `<camelContext>` Spring XML 在 camel-spring-boot 4.18 下的注意事项

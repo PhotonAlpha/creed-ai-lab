@@ -376,6 +376,24 @@ parameters that differ from httpd's defaults (so a short packet is not a missing
 New httpd server cert: `.support/httpd/issue-cert.sh` signs `creed-httpd` with the EXISTING CA —
 never rerun `CA-Generation.sh` just for it (that mints a new CA and breaks every other keystore).
 
+## Cookie whitelist (`CookieSanitizingFilter` + `CookieWhitelist`, `creed.cookie-whitelist.*`, 2026-12-02)
+
+On `/camel/*`, just inside `AuditLoggingFilter` (which still logs the raw cookies). Non-whitelisted names (glob `*`/`?`,
+case-INsensitive by default, asked for - RFC 6265 names are case-sensitive, `ignore-case: false` matches exactly): dropped from the request (`getCookies()` AND a rebuilt `Cookie` header - camel-servlet
+and `PaymentStickyProcessor` read the header), expired in the browser, kept out of the response. Off by default (see
+HANDOFF landmine: cookies ignore ports). Traps, each found the hard way:
+- **The browser deletes a cookie only on an exact name + path + domain match**, and a `Cookie:` header carries none of
+  that: expire on every `expire-paths` entry + the context path, host-only + each `expire-domains`. `__Host-` only
+  `Path=/`, no Domain, `Secure`; `__Secure-` needs `Secure` - otherwise the browser ignores the expiry.
+- **Expiry headers go onto the raw response**: through the wrapper they would be dropped (their names are not
+  whitelisted). `setHeader("Set-Cookie", ..)` on the wrapper re-adds them.
+- **`JSESSIONID` is exempt** (`CookieWhitelist.SESSION_COOKIE`, 2026-12-02, asked for): never stripped, expired or
+  dropped. Before that the filter had to scrub the container's response after `getSession()` / `changeSessionId()` and
+  around the chain, because Tomcat adds the session cookie past every wrapper and REPLACES a same-named `Set-Cookie`
+  (`addSessionCookieInternal` swallowed a `JSESSIONID=; Max-Age=0`) - only an embedded-Tomcat test showed it. All of
+  that is gone; don't bring it back for other container-made cookies without that test.
+- `ResponseCookie` renders `Expires=Thu, 1 Jan 1970 ...` (one-digit day) - valid, RFC 6265 parses 1-2 digits.
+
 ## HTTP header size limits (`HttpHeaderSizeCheck`, `docs/http-header-size.md`)
 
 **The Camel REST routes echo every request header into the response** (servlet binding writes the exchange's headers;

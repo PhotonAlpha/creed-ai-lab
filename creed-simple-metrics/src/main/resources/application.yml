@@ -218,6 +218,24 @@ creed:
         max-total: 10
         max-per-route: 5
         response-timeout: 60s
+  # ===== /camel/* 的 Cookie 白名单（CookieSanitizingFilter；RFC 6265 校验始终开启）=====
+  # 不在白名单里的 Cookie：请求里去掉（业务看不到）、回一个过期的 Set-Cookie 让浏览器删掉、响应里不准写出。
+  # JSESSIONID 永远不管（不删、不过期、不拦，会话 Cookie 归 Tomcat 管），不用写进名单。
+  # 名字是 glob：* 任意串，? 一个字符；默认不区分大小写（ignore-case）。
+  # 默认关：浏览器的 Cookie 不按端口隔离，localhost 上别的应用（Grafana 3000、前端 5173...）的 Cookie 也会被
+  # 带到这里——打开就会被删掉。生产上同一个域名下有兄弟应用时同理，名单要把它们的 Cookie 也写进来。
+  cookie-whitelist:
+    enabled: ${CREED_COOKIE_WHITELIST_ENABLED:false}
+    names:
+      - stickyId          # PaymentStickyProcessor：payment-resource 的粘性路由
+    # 默认 true：StickyId、STICKYID 都算 stickyId。RFC 6265 / 浏览器里它们是不同的 Cookie，要精确匹配就设 false。
+    ignore-case: true
+    expire-in-browser: true
+    # 浏览器只删 name + path + domain 都对上的 Cookie，请求里看不出它当初是哪个 path / domain 设的，
+    # 所以每个都发一遍；context path（/simple）总会自动加上。
+    expire-paths:
+      - /
+    expire-domains: []   # 例如 .example.com；不写 = 只删 host-only 的
   audit:
     legacy-filter:
       enabled: true
