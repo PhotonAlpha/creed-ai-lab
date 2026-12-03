@@ -432,6 +432,8 @@ rr-cache 只在本地。CI 每次全新 clone 时它是空的，rerere 等于没
 ```bash
 export JAVA_HOME=/Users/ethan/Desktop/workspace/tools/jdk/jdk-21.0.11+10/Contents/Home   # rewrite + jdk21 构建
 JDK17=/Users/ethan/Desktop/workspace/tools/jdk/jdk-17/Contents/Home                     # 只用来验证 jdk17 分支
+# 在主仓库根目录执行：rewrite.yml / recipes/ 只在这里（jdk17 分支上没有），后面在 worktree 里一律用这个绝对路径
+export SYNC_HOME=$PWD/.support/branch-sync
 ```
 
 Maven 3.9.16，本地仓库 `/Users/ethan/Desktop/workspace/repos`，需要能访问 Maven Central（插件和 recipe 由
@@ -453,12 +455,17 @@ Maven 3.9.16，本地仓库 `/Users/ethan/Desktop/workspace/repos`，需要能�
 
 ### 步骤 2：dry-run，迭代 recipe 直到 jdk21 能编译
 
-在 jdk17 的一个**临时 detached worktree** 上反复跑（每次先 `git reset --hard && git clean -fdx`）：
+在 jdk17 的一个**临时 detached worktree** 上反复跑（每次先 `git reset --hard && git clean -fdx`）。
+rewrite.yml 和 recipes/ **只在主仓库**里，worktree 里没有，所以路径必须用步骤 0 的 `$SYNC_HOME`，不能写
+`$PWD/.support/branch-sync/...`——文件不存在时插件不报错，只会说 `Recipe(s) not found: com.creed.sync.Jdk17ToJdk21`。
+`sync.sh` 用的是脚本自己的目录（`$HERE/rewrite.yml`），不受影响。
 
 ```bash
-(cd .support/branch-sync/recipes && mvn -B -q install)   # 自写 Java recipe（§4.1.2）；sync.sh 每次自动做
-mvn -B -DskipTests test-compile org.openrewrite.maven:rewrite-maven-plugin:6.46.1:runNoFork \   # test-compile 不能省，见 §7.4
-  -Drewrite.configLocation=$PWD/.support/branch-sync/rewrite.yml \
+git worktree add --detach tmp/sync-poc-dry sync-poc/jdk17 && cd tmp/sync-poc-dry
+(cd "$SYNC_HOME/recipes" && mvn -B -q install)   # 自写 Java recipe（§4.1.2）；sync.sh 每次自动做
+# test-compile 不能省，见 §7.4（注释别写在续行的 \ 后面：\ 后面有字符就不再是续行）
+mvn -B -DskipTests test-compile org.openrewrite.maven:rewrite-maven-plugin:6.46.1:runNoFork \
+  -Drewrite.configLocation="$SYNC_HOME/rewrite.yml" \
   -Drewrite.activeRecipes=com.creed.sync.Jdk17ToJdk21 \
   -Drewrite.recipeArtifactCoordinates=org.openrewrite.recipe:rewrite-spring:6.37.1,org.openrewrite.recipe:rewrite-jackson:1.29.0,org.openrewrite.recipe:rewrite-migrate-java:3.42.1,org.apache.camel.upgrade:camel-upgrade-recipes:4.23.0,org.openrewrite.recipe:rewrite-apache:2.30.0,com.creed.sync:creed-sync-recipes:1.0.0 \
   -Drewrite.exportDatatables=false
