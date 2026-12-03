@@ -46,6 +46,10 @@ public final class RestClientSuppliers {
                 props.connectionRequestTimeout(), props.responseTimeout());
         IdleConnectionEvictor evictor = evictorFor(connectionManager, props);
         evictor.start();
+        // The evictor thread dies silently (httpclient5 swallows its exceptions), so its start is logged with the
+        // effective timings: a missing "started" line or a surprising interval is the only visible symptom.
+        log.info("Idle connection evictor started for pool '{}': every {} closeExpired + closeIdle(>{}), running={}",
+                metricsName, props.evictionInterval(), props.maxIdleTime(), evictor.isRunning());
         return new ManagedHttpClientPool(connectionManager, requestFactory, keepAliveStrategy, evictor, metricsName);
     }
 
