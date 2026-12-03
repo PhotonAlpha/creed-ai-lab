@@ -20,6 +20,14 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Current state
 
+- 2026-12-03: **original request = request line + configured headers + JSON body** — `originalRequestInfo(exchange)`
+  returns an immutable `OriginalRequest` (method, uri, query, `header(name)`, body), stored for every `servlet:` request
+  (body still JSON only; `originalRequest(exchange)` unchanged, the six processors untouched). Headers listed in
+  `creed.camel.original-request.headers` (`CREED_ORIGINAL_REQUEST_HEADERS`), read off the exchange after the header
+  filters. Storing the Camel `Message` instead was asked about and rejected (mutable + shared, holds the recycled
+  servlet request, parent exchange reachable): doc "为什么不直接存 Camel `Message`". `OriginalRequestRoutePolicyFactoryTest`
+  8/8; module 257 tests, 1 failure that fails without this change too (`SslBundleConfigurationTest`: no
+  `.support/scripts/pki` in this checkout). Built on JDK 21.0.13 here — compiled fine. Not run against a live node.
 - 2026-12-01: **camel-http pools are Spring beans, shared with a transitional RestTemplate** (asked for; replaces the
   2026-11-27 "registrar for everything, component owns its pool" design). `CamelConfig.ManualHttpComponents` hand-writes
   three beans per component: a `ManagedHttpClientPool` (`camelHttpClientPool` / `catalogBulkClientPool`: mTLS pool, idle

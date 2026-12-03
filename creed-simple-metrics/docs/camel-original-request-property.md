@@ -40,9 +40,38 @@ Camel 4.23.0 源码。
 
 ```java
 import static com.creed.simple.config.OriginalRequestRoutePolicyFactory.originalRequest;
+import static com.creed.simple.config.OriginalRequestRoutePolicyFactory.originalRequestInfo;
 
-originalRequest(exchange)   // 没有 JSON 请求体时为 null
+originalRequest(exchange)                          // 只要 body：没有 JSON 请求体时为 null
+OriginalRequest r = originalRequestInfo(exchange); // 非 servlet: 入口时为 null
+r.method(); r.uri(); r.query(); r.body();          // POST、/simple/camel/api/fulfillment、fail=catalog（没有时 null）、JSON 或 null
+r.header("x-request-id");                          // 不区分大小写；没配置或请求里没有时为 null
 ```
+
+### 请求行和 header（2026-12-03）
+
+除了 body，还存了请求行（`CamelHttpMethod` / `CamelHttpUri`（无则 `CamelHttpPath`）/ `CamelHttpQuery`）和**配置里列出的**
+请求 header，所以现在**每个** `servlet:` 请求都会存一份（GET、multipart 也存，只是 `body()` 为 null）。
+
+- 列表：`creed.camel.original-request.headers`（`CREED_ORIGINAL_REQUEST_HEADERS`，逗号分隔，默认
+  `Content-Type,Accept,Accept-Language,User-Agent,X-Request-Id,X-Correlation-Id,X-Channel`）。只列 processor 真要用的：每个请求都带一份。
+- 从 exchange 上读，也就是 servlet filter（`creed.header-whitelist`）和 `RestHeaderFilterStrategy`（`inbound-denied`）之后：
+  被它们拦掉的（`Authorization` 等）这里拿不到，列了也没用。
+- 多值 header（camel-http 存成 List）拼成一个值，`", "` 分隔；`headers()` 是只读 Map，key 不区分大小写。
+- 请求行也要在入口取：`fetch-*` route 会 `removeHeaders pattern="CamelHttp*"`。
+- 对外类型是 `sealed interface OriginalRequest`，唯一实现是私有 record，所以仍然只有工厂类能创建。
+
+### 为什么不直接存 Camel `Message`
+
+问过（2026-12-03），按 Camel 4.23.0 源码否掉了：
+
+1. **可变**：`setBody` / `setHeader` / `removeHeaders` 都在，只读保证没了；`safeCopy()` 返回同一个对象，`parallelProcessing`
+   分支会并发写同一个 headers map（`CaseInsensitiveMap` 非线程安全）。改成每个分支 `copy()` 一次，开销就从"入口一次"变成"每个分支一次"。
+2. **带着 Servlet 对象**：入口的 In 是 `HttpMessage`，它的 `copy()` → `newInstance()` = `new HttpMessage(request, response, …)`，
+   副本仍持有 `HttpServletRequest` / `Response`。wireTap 在 `notify-poolB` 上可能晚于响应完成才跑，那时 Tomcat 已回收 request。
+3. **`getExchange()` 指向父 exchange**（`copyFromWithNewBody` 带过去的），任何分支都能跨线程改它。
+
+调用方真需要一个 `Message` 时，在用的地方从 `OriginalRequest` 临时 `new DefaultMessage(camelContext)` 装一个，用完即弃，别存回 exchange。
 
 ### 只读（2026-11-08）
 
@@ -55,8 +84,9 @@ originalRequest(exchange)   // 没有 JSON 请求体时为 null
   （`Exchange.copy()` / `createCorrelatedCopy`）都能读到。
 - 普通 property 做不到只读：properties 就是一个普通 Map，而 `DefaultExchange` 是 `final`，没有可拦截的写入点。
 - 代价：Simple 的 `${exchangeProperty.originalRequest}` 读不到它，XML 里要用就调 `originalRequest(exchange)`（如 `${bean:...}`）。
-- 测试：`OriginalRequestRoutePolicyFactoryTest`（`setProperty` / `removeProperties("*")` 之后、`parallelProcessing`
-  multicast 两个分支各自尝试删除 / 覆盖之后、wireTap 副本里，读到的都是原始请求；只存一次；只处理 servlet + JSON）。
+- 测试：`OriginalRequestRoutePolicyFactoryTest`（8 个：`setProperty` / `removeProperties("*")` 之后、`parallelProcessing`
+  multicast 两个分支各自尝试删除 / 覆盖之后、wireTap 副本里，读到的都是原始请求；只存一次；只处理 servlet，body 只存 JSON；
+  请求行 + 只存配置的 header、大小写、多值；之后改 header / 删 `Camel*` 不影响，`headers()` 改不了）。
 
 ## 3. `RoutePolicyFactory` 为什么能起作用
 
@@ -98,11 +128,11 @@ originalRequest(exchange)   // 没有 JSON 请求体时为 null
 | | `RestApiAuditRoutePolicyFactory` | `OriginalRequestRoutePolicyFactory` |
 |---|---|---|
 | 目的 | 每个 REST 请求结束时打一行审计日志 | 让每个 processor 都能拿到原始请求体 |
-| `onExchangeBegin` 做什么 | 记下 `CamelHttpMethod` / `CamelHttpUri` / `CamelHttpQuery`，挂一个 `RestApiAuditSynchronization`（`addOnCompletion`） | 读 JSON body 成 String、放回 body、存成只读的 safe-copy property `originalRequest` |
-| "已做过"的标记 | property `CreedRestApiAuditAttached` | `originalRequest(exchange) != null` |
+| `onExchangeBegin` 做什么 | 记下 `CamelHttpMethod` / `CamelHttpUri` / `CamelHttpQuery`，挂一个 `RestApiAuditSynchronization`（`addOnCompletion`） | 记下请求行 + 配置的 header，JSON 时读 body 成 String、放回 body，一起存成只读的 safe-copy property |
+| "已做过"的标记 | property `CreedRestApiAuditAttached` | `originalRequestInfo(exchange) != null` |
 | 为什么必须在入口做 | 后面的 `fetch-*` route 会 `removeHeaders pattern="CamelHttp*"`，到结束时请求行已经没了 | binding 之后 body 变成 Map，原始流也已读完 |
 | 输出 | 请求结束（UnitOfWork 完成）时：`CAMEL-AUDIT POST /camel/api/fulfillment status=200 in 27ms exchangeId=... route=...`，失败是 WARN | 不输出，只留下 property 给后面的 processor 用 |
-| 适用请求 | 所有 REST 请求 | 只有 `Content-Type` 含 `json` 的 |
+| 适用请求 | 所有 REST 请求 | 所有 REST 请求；body 只存 `Content-Type` 含 `json` 的 |
 
 二者互不依赖，顺序无关。
 
@@ -119,6 +149,7 @@ originalRequest(exchange)   // 没有 JSON 请求体时为 null
   - 之后 binding 解析的是这个 String 而不是流——解析工作量相同，只是不再走 stream cache。
 
   对 JSON 接口没问题；大请求体（几 MB 以上）会占同等内存，这类接口应排除在外（现在已经排除了非 JSON 请求）。
+  - 请求行 + header（2026-12-03 起，每个 REST 请求）：配置里每个名字一次 header 查找，加一个小的 `TreeMap`——几个字符串，可以忽略。
 - **对比 `allowUseOriginalMessage="true"`**（现在 `camel-context.xml` 里是打开的，这部分开销当前确实存在）：那个开关会给**每个** exchange——包括每个 multicast 分支和 wireTap 副本——新建
   UnitOfWork 时都复制一份 In 消息（必要时还要缓存流），而且拿到的内容还不对（见第 1 节）。property 方案只在入口复制一次，
   副本之间共享同一个 String 引用。
@@ -148,7 +179,7 @@ property 挂在 exchange 上：后面处理的还是这个 exchange、或者是 
 | processor 里用 `ProducerTemplate` 发起调用 | 新建 exchange（如 `tutorial/service/RemoteCallService`），被调用的 route 里没有 |
 | 自定义 `AggregationStrategy` 自己 new exchange 当结果 | 汇总结果里没有；现有 strategy 返回已有的 exchange，所以还在 |
 | 发到外部系统（http / jms / kafka …），或从别的 consumer 进来 | property 只在本进程内存里，不上线路 |
-| 非 REST 入口（timer 等），或请求体不是 JSON | 根本没存 |
+| 非 REST 入口（timer 等） | 根本没存（请求体不是 JSON 时请求行和 header 有，`body()` 为 null） |
 
 `ProducerTemplate` 那一侧需要的话，发送前手动带过去：
 

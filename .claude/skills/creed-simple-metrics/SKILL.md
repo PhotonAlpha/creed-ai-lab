@@ -193,7 +193,14 @@ those are a plain map and `DefaultExchange` is `final`, so nothing can guard one
 UoW whose "original" is the body at the split; on the main exchange a second read of the cached stream is empty.
 **Not reached**: `wireTap copy="false"` (new empty exchange), anything sent with `ProducerTemplate` (new exchange —
 `carryOver(from, to)`), an `AggregationStrategy` that builds its own result exchange, anything off-JVM.
-Shallow copy: the record is immutable, so copies share it. Full table + verification: `docs/camel-original-request-property.md`.
+Shallow copy: the record is immutable, so copies share it. **Request line + headers too (2026-12-03, asked for)**:
+`originalRequestInfo(exchange)` → `OriginalRequest` (sealed interface, private record: method / uri / query / `header(name)`
+case-insensitive / body), stored for EVERY `servlet:` request (body only for JSON). Headers = only
+`creed.camel.original-request.headers`, read off the exchange — so after `RestHeaderFilterStrategy`/the header whitelist
+(`Authorization` never there); multi-valued (List) joined with `", "`. **Don't store the Camel `Message`** (asked, rejected):
+mutable and shared by every copy (parallel branches write one headers map), the servlet `HttpMessage.copy()` keeps the
+`HttpServletRequest`/`Response` Tomcat recycles before a wireTap finishes, and `getExchange()` is the parent exchange.
+Full table + verification: `docs/camel-original-request-property.md`.
 Both `RoutePolicyFactory`s: discovered by `AbstractCamelContextFactoryBean` (`findByTypeWithName`), one policy on
 **every** route, `onExchangeBegin` fires on each route an exchange (or its multicast / wireTap copy) enters — hence the
 `servlet:` + "already done" property guard; exceptions thrown there are swallowed as a WARN, so a policy cannot reject a

@@ -183,6 +183,11 @@ creed:
         # internal headers, not a downstream's own response headers. Content-Type needs no listing (set by the binding).
         # A listed name goes out even where Camel's own list would stop it - never list Content-Length/Transfer-Encoding.
         outbound-allowed: ${CREED_REST_OUTBOUND_ALLOWED:Cache-Control,Content-Disposition,Location,Retry-After,ETag,Last-Modified}
+    # OriginalRequestRoutePolicyFactory: request headers kept in the read-only original request
+    # (originalRequestInfo(exchange).header(..)). Read off the exchange, so anything inbound-denied above or hidden by
+    # creed.header-whitelist is absent whatever is listed here. Only what processors need: every request carries the copy.
+    original-request:
+      headers: ${CREED_ORIGINAL_REQUEST_HEADERS:Content-Type,Accept,Accept-Language,User-Agent,X-Request-Id,X-Correlation-Id,X-Channel}
     # default camel-http component `http`/`https` (hand-written @Beans in CamelConfig, on a Spring-owned ManagedHttpClientPool
     # shared with camelHttpRestTemplate; the pool owns sweep + gauges). keep-alive applies to the RestTemplate only; same
     # HttpPoolProperties shape and lifecycle rules as creed.partner.http below. Unset keys take
