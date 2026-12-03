@@ -2,6 +2,8 @@ package com.creed.simple.lb;
 
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hc.client5.http.HttpRoute;
+import org.apache.hc.client5.http.impl.DefaultSchemePortResolver;
+import org.apache.hc.client5.http.impl.routing.DefaultRoutePlanner;
 import org.apache.hc.client5.http.routing.HttpRoutePlanner;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.HttpException;
@@ -77,6 +79,8 @@ public class LoadBalancerRoutePlanner implements HttpRoutePlanner {
 
     private final LoadBalancerClient loadBalancer;
     private final DiscoveryClient discoveryClient;
+    private final HttpRoutePlanner directPlanner = new DefaultRoutePlanner(DefaultSchemePortResolver.INSTANCE);
+
     public LoadBalancerRoutePlanner(LoadBalancerClient loadBalancer, DiscoveryClient discoveryClient) {
         this.loadBalancer = loadBalancer;
         this.discoveryClient = discoveryClient;
@@ -89,10 +93,9 @@ public class LoadBalancerRoutePlanner implements HttpRoutePlanner {
 
     @Override
     public HttpRoute determineRoute(HttpHost target, HttpRequest request, HttpContext context) throws HttpException {
-        String serviceId = registeredServiceId(target.getHostName());
-        if (serviceId == null) {
-            throw new HttpException("Host '" + target.getHostName() + "' is not a registered service-id "
-                    + "(spring.cloud.discovery.client.simple.instances); refusing to connect to it");
+        String serviceId = target.getHostName();
+        if (!discoveryClient.getServices().contains(serviceId)) {
+            return directPlanner.determineRoute(target, context);
         }
         ServiceInstance instance = request == null
                 ? loadBalancer.choose(serviceId)
