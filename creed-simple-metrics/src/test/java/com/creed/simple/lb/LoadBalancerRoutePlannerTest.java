@@ -19,19 +19,24 @@ import org.springframework.cloud.client.loadbalancer.Request;
 import org.springframework.cloud.client.loadbalancer.RequestDataContext;
 import org.springframework.http.HttpMethod;
 
+import org.springframework.util.MultiValueMap;
+
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link LoadBalancerRoutePlanner}: the service-id → LoadBalancer resolution path, the
- * direct fall-through for unknown hosts, the "no alive instance" failure, the TLS-layering of the
- * resolved route (the {@code secure} flag that plain {@code HttpRoute(HttpHost)} would default to
- * false), and the {@link RequestDataContext} the three-arg overload hands to {@code choose(...)}.
+ * refusal of any host that is not a registered service-id (no DNS fall-through), case-insensitive
+ * service-id matching, the "no alive instance" failure, the TLS-layering of the resolved route (the
+ * {@code secure} flag that plain {@code HttpRoute(HttpHost)} would default to false) following the instance,
+ * and the {@link RequestDataContext} the three-arg overload hands to
+ * {@code choose(...)}.
  */
 @ExtendWith(MockitoExtension.class)
 class LoadBalancerRoutePlannerTest {
@@ -57,15 +62,26 @@ class LoadBalancerRoutePlannerTest {
     }
 
     @Test
-    void unknownServiceFallsThroughToTheDirectPlanner() throws Exception {
+    void unknownHostIsRefusedInsteadOfGoingToDns() {
         when(discoveryClient.getServices()).thenReturn(List.of("catalog-resource"));
-        HttpHost target = new HttpHost("https", "example.com", 8443);
+        // a typo'd service-id: must not be resolved through DNS and connected with the mTLS client cert
+        HttpHost target = new HttpHost("https", "catalog-resorce", -1);
 
-        // The stock DefaultRoutePlanner reads request config off the context, so hand it a real one.
-        HttpRoute route = planner.determineRoute(target, HttpClientContext.create());
+        assertThatThrownBy(() -> planner.determineRoute(target, HttpClientContext.create()))
+                .isInstanceOf(HttpException.class)
+                .hasMessageContaining("catalog-resorce")
+                .hasMessageContaining("not a registered service-id");
+        verifyNoInteractions(loadBalancer);
+    }
 
-        // Direct connection to the literal target — LoadBalancerClient is never consulted.
-        assertThat(route.getTargetHost()).isEqualTo(target);
+    @Test
+    void serviceIdIsMatchedCaseInsensitivelyAndChosenByItsRegistrySpelling() throws Exception {
+        when(discoveryClient.getServices()).thenReturn(List.of("catalog-resource"));
+        when(loadBalancer.choose("catalog-resource")).thenReturn(instance(true));
+
+        HttpRoute route = planner.determineRoute(new HttpHost("https", "Catalog-Resource", -1), null);
+
+        assertThat(route.getTargetHost()).isEqualTo(new HttpHost("https", "localhost", 8081));
     }
 
     @Test
@@ -85,6 +101,7 @@ class LoadBalancerRoutePlannerTest {
     void insecureInstanceResolvesToAPlainHttpRoute() throws Exception {
         when(discoveryClient.getServices()).thenReturn(List.of("catalog-resource"));
         when(loadBalancer.choose("catalog-resource")).thenReturn(instance(false));
+        // the instance's scheme wins, as in Spring Cloud LB's LoadBalancerUriTools.reconstructURI
         HttpHost target = new HttpHost("https", "catalog-resource", -1);
 
         HttpRoute route = planner.determineRoute(target, null);
@@ -94,14 +111,38 @@ class LoadBalancerRoutePlannerTest {
     }
 
     @Test
-    void noAliveInstanceThrowsHttpException() {
+    void httpEndpointOnASecureInstanceIsUpgradedToTls() throws Exception {
+        when(discoveryClient.getServices()).thenReturn(List.of("catalog-resource"));
+        when(loadBalancer.choose("catalog-resource")).thenReturn(instance(true));
+
+        HttpRoute route = planner.determineRoute(new HttpHost("http", "catalog-resource", -1), null);
+
+        assertThat(route.getTargetHost()).isEqualTo(new HttpHost("https", "localhost", 8081));
+        assertThat(route.isSecure()).isTrue();
+    }
+
+    @Test
+    void noAliveInstanceThrowsTheDedicatedException() {
         when(discoveryClient.getServices()).thenReturn(List.of("catalog-resource"));
         when(loadBalancer.choose("catalog-resource")).thenReturn(null);
         HttpHost target = new HttpHost("https", "catalog-resource", -1);
 
         assertThatThrownBy(() -> planner.determineRoute(target, null))
-                .isInstanceOf(HttpException.class)
+                .isInstanceOfSatisfying(NoAvailableInstanceException.class,
+                        ex -> assertThat(ex.getServiceId()).isEqualTo("catalog-resource"))
                 .hasMessageContaining("catalog-resource");
+    }
+
+    @Test
+    void quotedCookieValuesAreUnquoted() {
+        MultiValueMap<String, String> cookies = LoadBalancerRoutePlanner.cookiesOf(
+                request("stickyId=\"STICKY-1\"; empty=\"\"; lone=\"; plain=v"));
+
+        assertThat(cookies.getFirst("stickyId")).isEqualTo("STICKY-1");
+        assertThat(cookies.getFirst("empty")).isEmpty();
+        // a single DQUOTE is not a quoted value - left as is
+        assertThat(cookies.getFirst("lone")).isEqualTo("\"");
+        assertThat(cookies.getFirst("plain")).isEqualTo("v");
     }
 
     @Test

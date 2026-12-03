@@ -134,6 +134,13 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   (`fetch-catalog` / `fetch-order` / `fetch-payment`), and a `@LoadBalanced RestClient`
   (`RemoteClusterProcessor`, used by the `fulfillment` bulk fetches). Both resolve
   `https://<service-id>/...` against one shared `SimpleDiscoveryClient` registry.
+- **`LoadBalancerRoutePlanner` fails closed** (2026-12-03): a camel-http host that is not a registry service-id is
+  **refused** — no allowlist, no config: an unknown host is a configuration error and the `HttpException` names it. It
+  used to go to DNS with the mTLS client certificate. Host matching ignores case.
+  TLS still follows the registered instance (as Spring Cloud LB does). No alive instance throws
+  `NoAvailableInstanceException` (an `HttpException`; camel-http sees it wrapped in `ClientProtocolException`). The per-request
+  `[LB-ROUTE]` line is DEBUG and logs `instanceId` only (the instance's `toString()` carried payment's `stickyId`).
+  Quoted cookie values (`stickyId="…"`) are unquoted before sticky selection.
 - **`PoolingHttpClientConnectionManagerAuditExecHandler` samples its pool stats** (2026-10-15): the
   instance/status/latency line is still logged for every call (the only per-call record of the
   LB-chosen instance), but the `pool[route …; total …]` suffix (two pool-lock acquisitions + a walk of the
@@ -231,7 +238,12 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   itself after Boot 3's `MetricsAutoConfiguration` (moved in Boot 4), sorts first and its
   `@ConditionalOnBean(MeterRegistry)` fails silently. `CircuitBreakerMetricsConfiguration` binds
   `TaggedCircuitBreakerMetrics` itself; `CircuitBreakerMetricsTest` pins both facts. A bulkhead needs the same.
-- **The breaker never sees "No alive instances"**: the route planner throws it from `InternalHttpClient.doExecute`
+- **Every camel-http target host must be a registered service-id**: anything else fails with
+  `HttpException: Host '…' is not a registered service-id (spring.cloud.discovery.client.simple.instances)`. An external
+  target is registered under `spring.cloud.discovery.client.simple.instances` like the resource servers. Tests that point
+  camel-http at a local stub server use a `LoadBalancerRoutePlanner` subclass that returns `new HttpRoute(target)`
+  (`CircuitBreakerExecHandlerTest.DirectPlanner`).
+- **The breaker never sees "No alive instances"** (`NoAvailableInstanceException`): the route planner throws it from `InternalHttpClient.doExecute`
   before the exec chain. A whole cluster down per the health check is a 0 ms failure the breaker does not count — by
   design (docs §4); to trip a breaker locally, `PUT /simple/admin/lb/health-check?enabled=false` first.
 - **`PoolingHttpClientConnectionManagerAuditExecHandler` never sees a pool lease timeout**:

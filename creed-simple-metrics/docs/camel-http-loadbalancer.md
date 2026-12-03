@@ -14,7 +14,7 @@ HttpProducer.executeMethod → httpClient.executeOpen(target=catalog-resource)
         ▼  InternalHttpClient 在 exec chain 之前调用
 HttpRoutePlanner.determineRoute(target, request, context)      ← 本方案唯一的切入点（三参重载）
         │
-        ├─ DiscoveryClient.getServices() 不含该 host → DefaultRoutePlanner 直连（真实域名不受影响）
+        ├─ 不是注册的 service-id（忽略大小写）→ 拒绝（HttpException 写明主机名，fail closed，不走 DNS）
         │
         └─ 是逻辑服务名 → LoadBalancerClient.choose("catalog-resource", RequestDataContext(出站请求))
                               │（per-service 子上下文里的 supplier 链）
@@ -45,8 +45,11 @@ org.springframework.cloud.client.discovery.DiscoveryClient          （接口）
 ```
 
 在本方案里 `DiscoveryClient` 只干一件事：`getServices()` 判定“target host 是不是逻辑服务名”。
-是 → 走 LB；不是 → 原样直连。`SimpleDiscoveryClient` 是读内存 map，每请求调用无成本；换成
-Eureka/Consul 时 `getServices()` 可能打远端，必须改成本地缓存的服务名集合。
+是 → 走 LB；不是 → 一律拒绝，异常里写明主机名（2026-12-03 起；之前是直接走 DNS，拼错或被注入的主机名
+会带着网关的 mTLS 客户端证书连出去）。不设直连白名单：未知主机就是配置错误，日志一眼可见；真要调外部
+地址，把它也注册进 simple 注册表。
+`SimpleDiscoveryClient.getServices()` 只是复制内存 map 的 key，每请求调用无成本，因此不做缓存；换成
+Eureka/Consul 时 `getServices()` 可能打远端，那时再改成本地缓存的服务名集合。
 
 ### 2. `LoadBalancerClient` —— “这个服务此刻该连哪个实例”
 
@@ -80,7 +83,7 @@ producer 线程里 block 是安全的。多个服务的“区分”靠子上下�
 ```
 org.apache.hc.client5.http.routing.HttpRoutePlanner                 （HttpClient 5 SPI）
   └─ DefaultRoutePlanner（缺省实现；SystemDefaultRoutePlanner 额外处理 JVM 代理属性）
-  └─ LoadBalancerRoutePlanner（本模块实现，非服务名 fallback 给 DefaultRoutePlanner）
+  └─ LoadBalancerRoutePlanner（本模块实现，非服务名直接拒绝，不 fallback 给 DefaultRoutePlanner）
 ```
 
 调用时机：`InternalHttpClient` 在**整个 exec chain（重试/重定向/协议层）之前**调用
@@ -174,8 +177,9 @@ planner 覆写三参 `determineRoute` 后补上了 ②④；①③⑤⑥ 仍然�
    `ReactiveLoadBalancer.Factory` 去读 `getProperties(serviceId).getHint()`。
 5. **scheme 判定来源不同**。interceptor 以注册实例的 scheme 为准并重写整条请求；planner 用解析后的
    scheme 决定是否 layer TLS（`new HttpRoute(resolved, null, secure)`），但请求 URI 的 scheme 仍是
-   端点上写的那个。当前注册表全 https 不会触发；一旦混进 `http://` 实例，就会出现"明文连接、请求
-   却自称 https"的不一致。
+   端点上写的那个。**结论：接受**——与 Spring Cloud LB 一致（`LoadBalancerUriTools.reconstructURI`
+   以实例的 scheme 为准，注册成 `http://` 就明文），注册表即事实来源；不在 planner 里拒绝降级，
+   以免 camel-http 与 RestClient 两条路径行为不一。
 6. **代理与 hc5 路由特性被绕过**。LB 分支自己 `new HttpRoute(...)`，没走
    `DefaultRoutePlanner.determineProxy()`，所以 `RequestConfig.setProxy(...)`、本地绑定地址、隧道
    对 LB 流量**静默失效**，只有非 LB 的 fallback 分支还有。将来要经正向代理出网时，这是个"只有一半
@@ -254,7 +258,8 @@ planner 覆写三参 `determineRoute` 后补上了 ②④；①③⑤⑥ 仍然�
 9. **故障转移语义**：HttpClient 内置 retry 在**同一条 route** 上重试，不会换实例；要换实例需 Camel
    redelivery（`onException().maximumRedeliveries(n)`），重投会重新进 planner 选新实例。实例故障的
    常态剔除由健康检查完成（探活失败 → 列表移除 → `choose()` 不再返回；全挂时 planner 抛
-   `HttpException: No alive instances`）。同上节风险第 3 条。
+   `NoAvailableInstanceException: No alive instances`，`HttpException` 子类）。同上节风险第 3 条。
+   注意 Camel 重投时 `choose()` 并不知道上一次失败的实例，可能再次选中它。
 10. **本地验证的端口占用**：Artifactory 容器占 8081/8082,资源服务本地实例已整体迁移到
     18081/18082（catalog）、18091/18092（order）与 18093/18094（payment）,`application.yml` 的
     simple 注册表同步更新。

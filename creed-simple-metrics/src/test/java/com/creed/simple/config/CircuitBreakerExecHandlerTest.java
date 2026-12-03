@@ -11,7 +11,11 @@ import io.micrometer.observation.ObservationRegistry;
 import org.apache.camel.Exchange;
 import org.apache.camel.ProducerTemplate;
 import org.apache.camel.impl.DefaultCamelContext;
+import org.apache.hc.client5.http.HttpRoute;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
+import org.apache.hc.core5.http.HttpHost;
+import org.apache.hc.core5.http.HttpRequest;
+import org.apache.hc.core5.http.protocol.HttpContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -41,8 +45,23 @@ class CircuitBreakerExecHandlerTest {
             .waitDurationInOpenState(Duration.ofMinutes(5))
             .build());
     private final CamelHttpComponents.Shared shared = new CamelHttpComponents.Shared(
-            new LoadBalancerRoutePlanner(mock(LoadBalancerClient.class), mock(DiscoveryClient.class)),
+            new DirectPlanner(),
             ObservationRegistry.NOOP, Logbook.create(), 100, Duration.ofSeconds(1));
+    /**
+     * The breaker is under test, not the planner — which refuses any host that is not a registered service-id. Connect
+     * to the loopback stub directly instead.
+     */
+    private static final class DirectPlanner extends LoadBalancerRoutePlanner {
+        DirectPlanner() {
+            super(mock(LoadBalancerClient.class), mock(DiscoveryClient.class));
+        }
+
+        @Override
+        public HttpRoute determineRoute(HttpHost target, HttpRequest request, HttpContext context) {
+            return new HttpRoute(target);
+        }
+    }
+
     private final HttpPoolProperties props = CamelHttpComponents.defaults(new MockEnvironment());
 
     private final AtomicInteger hits = new AtomicInteger();
