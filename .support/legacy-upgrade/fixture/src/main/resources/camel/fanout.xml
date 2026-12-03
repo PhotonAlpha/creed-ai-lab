@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- XML routes picked up by camel-spring-boot (camel/*.xml). Camel 2 elements that Camel 4 renamed or removed. -->
+<routes xmlns="http://camel.apache.org/schema/spring">
+    <route id="fanout">
+        <from uri="direct:fanout"/>
+        <inOnly uri="mock:event"/>
+        <loadBalance>
+            <roundRobin/>
+            <to uri="mock:a"/>
+            <to uri="mock:b"/>
+        </loadBalance>
+    </route>
+</routes>

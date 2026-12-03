@@ -48,6 +48,10 @@ mvn -pl <module> spring-boot:run -Dspring-boot.run.profiles=primary \
 - JDK17 → JDK21 branch sync: `.support/branch-sync/sync.sh --source <jdk17> --target <jdk21> daily` (shadow branch +
   OpenRewrite, `rewrite.yml` + own Java recipes in `recipes/`, `--optional powermock`; run record JSON / `SYNC_PSQL`).
   Design, steps and pitfalls: `.support/branch-sync/README.md`.
+- One-off legacy upgrade JDK 11 / Boot 2 / Camel 2 → JDK 21 / Boot 4.1 / Camel 4.22:
+  `.support/legacy-upgrade/upgrade.sh --repo <project> --source <branch> start` (three stages, each on a Boot × Camel
+  × JDK combination Camel is built against; `continue` after a hand fix). Verify recipe changes on `fixture/`:
+  `.support/legacy-upgrade/README.md` §6.
 
 ## 3. Modules & ports
 

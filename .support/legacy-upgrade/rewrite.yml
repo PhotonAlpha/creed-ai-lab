@@ -1,0 +1,420 @@
+# JDK 11 / Spring Boot 2.x / Camel 2.x  ->  JDK 21 / Spring Boot 4.1 / Camel 4.22 / Jackson 3, in three stages.
+#
+#   stage 1  JDK 11  Boot 2.x -> 2.7.18   Camel 2.25 -> 3.22.4   JUnit 4 -> 5        (still javax)
+#   stage 2  JDK 17  Boot 2.7 -> 3.5.16   Camel 3.22 -> 4.18.6   javax -> jakarta
+#   stage 3  JDK 21  Boot 3.5 -> 4.1.3    Camel 4.18 -> 4.22.3   Jackson 2 -> 3
+#
+# Each stage lands on a combination Camel itself is built and tested against (camel-parent / camel-spring-boot poms:
+# Camel 3.22.4 = Boot 2.7.18 on JDK 11, 4.18.6 = Boot 3.5.16, 4.22.3 = Boot 4.1.3), so a stage that compiles is a
+# supported runtime and can be started and tested before the next one. Every version is pinned (the Pins* recipes,
+# last in each stage): the upstream recipes write "newest 3.5.x on the day", and the same input must give the same
+# output. upgrade.sh runs one stage per Maven invocation - the Camel recipes of stage 2 and 3 come from the same
+# camel-upgrade-recipes jar but the stages must not see each other's half-migrated code.
+#
+# Verified against the jars (2026-12-04): every type below exists at its old name in Camel 2.25.4 and at its new name
+# in 3.22.4 (class index of camel-core/-http4/-spring/-test-spring 2.25.4 vs camel-api/-support/-util/-base/
+# -base-engine/-core-engine/-core-processor/-http/-http-base/-xpath 3.22.4); every Maven coordinate resolves on Central.
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.Stage1
+displayName: "Stage 1 (JDK 11): Boot 2.7.18, Camel 3.22.4, JUnit 5"
+description: >-
+  Camel 2 -> 3 has no official OpenRewrite recipe (camel-upgrade-recipes starts at 3 -> 4), hence the
+  com.creed.upgrade.camel3.* recipes. Camel 3.22 still runs on Boot 2.7 / javax / JDK 11, so the Camel API break is
+  taken here, separately from the jakarta break of stage 2.
+recipeList:
+  # BEFORE the Boot chain: its JUnit 4 -> 5 step (UpgradeSpringBoot_2_4) only knows Spring's runners and would leave
+  # @RunWith(CamelSpringBootRunner.class) behind on a JUnit 4 that it then removes
+  - com.creed.upgrade.camel3.TestsToJUnit5
+  - com.creed.upgrade.camel3.Dependencies
+  - com.creed.upgrade.camel3.XmlRoutesLoader
+  - com.creed.upgrade.camel3.Types
+  - org.openrewrite.java.spring.boot2.UpgradeSpringBoot_2_7
+  - com.creed.upgrade.PinsStage1
+  # text replacements LAST: FindAndReplace turns every file it changes into plain text, and no Java recipe after it
+  # sees that file as Java any more
+  - com.creed.upgrade.camel3.Uris
+  - com.creed.upgrade.camel3.TestAssertions
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.Stage2
+displayName: "Stage 2 (JDK 17): Boot 3.5.16, Camel 4.18.6, jakarta"
+recipeList:
+  - org.openrewrite.java.migrate.UpgradeToJava17
+  - org.apache.camel.upgrade.Camel418LTSMigrationRecipe     # 3.x -> 4.0 -> ... -> 4.18.5: Java API, XML IO DSL, poms
+  - com.creed.upgrade.CamelSpringXml                         # what it leaves in a classic <camelContext>
+  - org.openrewrite.java.spring.boot3.UpgradeSpringBoot_3_5   # includes javax -> jakarta, Security 6, Hibernate 6
+  - com.creed.upgrade.LoggingFilePathFix
+  - com.creed.upgrade.PinsStage2
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.Stage3
+displayName: "Stage 3 (JDK 21): Boot 4.1.3, Camel 4.22.3, Jackson 3"
+recipeList:
+  - org.openrewrite.java.migrate.UpgradeToJava21
+  # there is no 4.18 -> 4.22 aggregate: the per-release recipes, oldest first
+  - org.apache.camel.upgrade.camel419.CamelMigrationRecipe
+  - org.apache.camel.upgrade.camel420.CamelMigrationRecipe
+  - org.apache.camel.upgrade.camel421.CamelMigrationRecipe
+  - org.apache.camel.upgrade.camel422.CamelMigrationRecipe
+  - org.apache.camel.upgrade.camel422_1.CamelMigrationRecipe
+  - org.apache.camel.upgrade.camel422_2.CamelMigrationRecipe
+  - org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0   # 3.5 -> 4.0.x; there is no 4.1 recipe yet
+  - org.openrewrite.java.jackson.UpgradeJackson_2_3
+  - com.creed.upgrade.Boot41Relocations
+  - com.creed.upgrade.LoggingFilePathFix
+  - com.creed.upgrade.Boot4Config
+  - com.creed.upgrade.PinsStage3
+
+# ============================================================================================================
+# Camel 2.25 -> 3.22 (stage 1)
+# ============================================================================================================
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.TestsToJUnit5
+displayName: Camel test support JUnit 4 -> JUnit 5
+description: >-
+  camel-test-spring / camel-test (JUnit 4) -> camel-test-spring-junit5 / camel-test-junit5, both in Camel 3.22.4.
+  Camel 4 has no JUnit 4 test support at all, so this cannot wait. The JUnit 4 -> 5 rewrite of the test bodies
+  (@Test, @Before, assertions) is the Boot 2.4 step's JUnit4to5Migration, later in this stage.
+recipeList:
+  - org.openrewrite.java.ReplaceAnnotation:
+      annotationPatternToReplace: "@org.junit.runner.RunWith(org.apache.camel.test.spring.CamelSpringBootRunner.class)"
+      annotationTemplateToInsert: "@org.apache.camel.test.spring.junit5.CamelSpringBootTest"
+  - org.openrewrite.java.ReplaceAnnotation:
+      annotationPatternToReplace: "@org.junit.runner.RunWith(org.apache.camel.test.spring.CamelSpringRunner.class)"
+      annotationTemplateToInsert: "@org.apache.camel.test.spring.junit5.CamelSpringTest"
+  # @MockEndpoints, @UseAdviceWith, @DisableJmx, @ExcludeRoutes, @ShutdownTimeout ... - same names in .junit5
+  - org.openrewrite.java.ChangePackage:
+      oldPackageName: org.apache.camel.test.spring
+      newPackageName: org.apache.camel.test.spring.junit5
+      recursive: false
+  - org.openrewrite.java.ChangePackage:
+      oldPackageName: org.apache.camel.test.junit4
+      newPackageName: org.apache.camel.test.junit5
+      recursive: false
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      oldGroupId: org.apache.camel
+      oldArtifactId: camel-test-spring
+      newArtifactId: camel-test-spring-junit5
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      oldGroupId: org.apache.camel
+      oldArtifactId: camel-test
+      newArtifactId: camel-test-junit5
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.TestAssertions
+displayName: CamelTestSupport.assertMockEndpointsSatisfied() -> MockEndpoint.assertIsSatisfied(context)
+description: >-
+  camel-test-junit5's CamelTestSupport (3.22.4) has no assertMockEndpointsSatisfied(); the static
+  MockEndpoint.assertIsSatisfied(CamelContext[, long, TimeUnit]) replaces both overloads, `context` being the base
+  class's field. No declarative Java recipe adds an argument that is an identifier, so this is text (test sources
+  only), fully qualified so no import is needed.
+recipeList:
+  - org.openrewrite.text.FindAndReplace:
+      find: '\bassertMockEndpointsSatisfied\(\)'
+      replace: 'org.apache.camel.component.mock.MockEndpoint.assertIsSatisfied(context)'
+      regex: true
+      filePattern: "**/src/test/**/*.java"
+  - org.openrewrite.text.FindAndReplace:
+      find: '\bassertMockEndpointsSatisfied\('
+      replace: 'org.apache.camel.component.mock.MockEndpoint.assertIsSatisfied(context, '
+      regex: true
+      filePattern: "**/src/test/**/*.java"
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.Dependencies
+displayName: Camel 3 Maven coordinates
+description: >-
+  Camel 3 moved the Spring Boot integration to its own project and groupId (org.apache.camel.springboot) and
+  merged camel-http4 into camel-http. The version is set by PinsStage1. The http4 renames come first and go straight
+  to the final coordinates: a later ChangeDependencyGroupIdAndArtifactId in the same run does not see what an earlier
+  one wrote (camel-http4-starter stayed behind under the new groupId - fixture run, 2026-12-04).
+recipeList:
+  # The BOM moves FIRST and in ONE step, groupId and version together: rewrite re-resolves the pom after every change,
+  # and neither half-way coordinate exists (org.apache.camel.springboot:...:2.25.4, org.apache.camel:...:3.22.4).
+  # An unresolvable BOM silently disables every later pom recipe of the run (fixture run, 2026-12-04).
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:   # the BOM, in <dependencyManagement>
+      oldGroupId: org.apache.camel
+      oldArtifactId: camel-spring-boot-dependencies
+      newGroupId: org.apache.camel.springboot
+      newVersion: 3.22.4
+      changeManagedDependency: true
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      oldGroupId: org.apache.camel
+      oldArtifactId: camel-http4-starter
+      newGroupId: org.apache.camel.springboot
+      newArtifactId: camel-http-starter
+      changeManagedDependency: true
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      oldGroupId: org.apache.camel
+      oldArtifactId: camel-http4
+      newArtifactId: camel-http
+      changeManagedDependency: true
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      oldGroupId: org.apache.camel
+      oldArtifactId: camel-spring-boot
+      newGroupId: org.apache.camel.springboot
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:   # every component starter
+      oldGroupId: org.apache.camel
+      oldArtifactId: "*-starter"
+      newGroupId: org.apache.camel.springboot
+      changeManagedDependency: true
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.XmlRoutesLoader
+displayName: Keep loading XML routes (camel/*.xml) - add camel-xml-jaxb-dsl-starter
+description: >-
+  Camel 2's camel-spring-boot loaded <routes> XML itself (JAXB, via camel-spring). From Camel 3 a DSL loader has to be
+  on the classpath or the context fails to start: "Cannot find RoutesBuilderLoader in classpath supporting file
+  extension: xml" (fixture run, 2026-12-04). The JAXB loader parses exactly what Camel 2 did; camel-xml-io-dsl-starter
+  is the faster, stricter alternative - switch once the routes are known to parse. Added to every project with a
+  Camel Spring Boot starter; drop it where there are no XML routes.
+preconditions:
+  - org.openrewrite.maven.search.DependencyInsight: { groupIdPattern: "org.apache.camel*", artifactIdPattern: camel-spring-boot-starter }
+recipeList:
+  - org.openrewrite.maven.AddDependency:
+      groupId: org.apache.camel.springboot
+      artifactId: camel-xml-jaxb-dsl-starter
+      version: 3.22.4
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.Types
+displayName: Camel 2.25 -> 3.22 moved types
+description: >-
+  Whole packages first, then the user-facing classes of org.apache.camel.impl / .util / .processor.* that moved one
+  by one (mostly to org.apache.camel.support). Internal engine classes (impl -> impl.engine) are not mapped: code
+  that used them needs a person anyway. Removed with no successor (manual): JndiRegistry, PropertyPlaceholderDelegate
+  Registry, FailureEvent, FatJarRouter, the 2.x management.event listeners' EventObject signature.
+recipeList:
+  - org.openrewrite.java.ChangePackage: { oldPackageName: org.apache.camel.component.http4, newPackageName: org.apache.camel.component.http, recursive: true }
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.apache.camel.component.http.HttpOperationFailedException
+      newFullyQualifiedTypeName: org.apache.camel.http.base.HttpOperationFailedException
+  - org.openrewrite.java.ChangePackage: { oldPackageName: org.apache.camel.util.jsse, newPackageName: org.apache.camel.support.jsse }
+  - org.openrewrite.java.ChangePackage: { oldPackageName: org.apache.camel.util.component, newPackageName: org.apache.camel.support.component }
+  - org.openrewrite.java.ChangePackage: { oldPackageName: org.apache.camel.util.jndi, newPackageName: org.apache.camel.support.jndi }
+  - org.openrewrite.java.ChangePackage: { oldPackageName: org.apache.camel.management.event, newPackageName: org.apache.camel.impl.event }
+  - org.openrewrite.java.ChangePackage: { oldPackageName: org.apache.camel.processor.exceptionpolicy, newPackageName: org.apache.camel.processor.errorhandler }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.processor.aggregate.AggregationStrategy, newFullyQualifiedTypeName: org.apache.camel.AggregationStrategy }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.builder.xml.XPathBuilder, newFullyQualifiedTypeName: org.apache.camel.language.xpath.XPathBuilder }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.builder.xml.Namespaces, newFullyQualifiedTypeName: org.apache.camel.support.builder.Namespaces }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.ServiceSupport, newFullyQualifiedTypeName: org.apache.camel.support.service.ServiceSupport }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.ServiceHelper, newFullyQualifiedTypeName: org.apache.camel.support.service.ServiceHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.ThrottlingInflightRoutePolicy, newFullyQualifiedTypeName: org.apache.camel.throttling.ThrottlingInflightRoutePolicy }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.ThrottlingExceptionRoutePolicy, newFullyQualifiedTypeName: org.apache.camel.throttling.ThrottlingExceptionRoutePolicy }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.ThrottlingExceptionHalfOpenHandler, newFullyQualifiedTypeName: org.apache.camel.throttling.ThrottlingExceptionHalfOpenHandler }
+  # org.apache.camel.impl.X -> org.apache.camel.support.X
+  - com.creed.upgrade.camel3.ImplToSupport
+  # org.apache.camel.util.X -> org.apache.camel.support.X
+  - com.creed.upgrade.camel3.UtilToSupport
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.ImplToSupport
+displayName: org.apache.camel.impl -> org.apache.camel.support (Camel 3)
+recipeList:
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.AsyncCallbackToCompletableFutureAdapter, newFullyQualifiedTypeName: org.apache.camel.support.AsyncCallbackToCompletableFutureAdapter }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.BreakpointSupport, newFullyQualifiedTypeName: org.apache.camel.support.BreakpointSupport }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.BridgeExceptionHandlerToErrorHandler, newFullyQualifiedTypeName: org.apache.camel.support.BridgeExceptionHandlerToErrorHandler }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultAsyncProducer, newFullyQualifiedTypeName: org.apache.camel.support.DefaultAsyncProducer }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultComponent, newFullyQualifiedTypeName: org.apache.camel.support.DefaultComponent }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultConsumer, newFullyQualifiedTypeName: org.apache.camel.support.DefaultConsumer }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultEndpoint, newFullyQualifiedTypeName: org.apache.camel.support.DefaultEndpoint }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultExchange, newFullyQualifiedTypeName: org.apache.camel.support.DefaultExchange }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultExchangeHolder, newFullyQualifiedTypeName: org.apache.camel.support.DefaultExchangeHolder }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultHeaderFilterStrategy, newFullyQualifiedTypeName: org.apache.camel.support.DefaultHeaderFilterStrategy }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultMessage, newFullyQualifiedTypeName: org.apache.camel.support.DefaultMessage }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultMessageHistory, newFullyQualifiedTypeName: org.apache.camel.support.DefaultMessageHistory }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultPollingConsumerPollStrategy, newFullyQualifiedTypeName: org.apache.camel.support.DefaultPollingConsumerPollStrategy }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultPollingEndpoint, newFullyQualifiedTypeName: org.apache.camel.support.DefaultPollingEndpoint }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultProducer, newFullyQualifiedTypeName: org.apache.camel.support.DefaultProducer }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultScheduledPollConsumer, newFullyQualifiedTypeName: org.apache.camel.support.DefaultScheduledPollConsumer }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultScheduledPollConsumerScheduler, newFullyQualifiedTypeName: org.apache.camel.support.DefaultScheduledPollConsumerScheduler }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultThreadPoolFactory, newFullyQualifiedTypeName: org.apache.camel.support.DefaultThreadPoolFactory }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultUuidGenerator, newFullyQualifiedTypeName: org.apache.camel.support.DefaultUuidGenerator }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DeferProducer, newFullyQualifiedTypeName: org.apache.camel.support.DeferProducer }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.EventDrivenPollingConsumer, newFullyQualifiedTypeName: org.apache.camel.support.EventDrivenPollingConsumer }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.ExpressionAdapter, newFullyQualifiedTypeName: org.apache.camel.support.ExpressionAdapter }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.ExpressionSupport, newFullyQualifiedTypeName: org.apache.camel.support.ExpressionSupport }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.HeaderFilterStrategyComponent, newFullyQualifiedTypeName: org.apache.camel.support.HeaderFilterStrategyComponent }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.HeaderSelectorProducer, newFullyQualifiedTypeName: org.apache.camel.support.HeaderSelectorProducer }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.LoggingExceptionHandler, newFullyQualifiedTypeName: org.apache.camel.support.LoggingExceptionHandler }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.MessageSupport, newFullyQualifiedTypeName: org.apache.camel.support.MessageSupport }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.PollingConsumerSupport, newFullyQualifiedTypeName: org.apache.camel.support.PollingConsumerSupport }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.ProcessorEndpoint, newFullyQualifiedTypeName: org.apache.camel.support.ProcessorEndpoint }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.ProcessorPollingConsumer, newFullyQualifiedTypeName: org.apache.camel.support.ProcessorPollingConsumer }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.RoutePolicySupport, newFullyQualifiedTypeName: org.apache.camel.support.RoutePolicySupport }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.ScheduledBatchPollingConsumer, newFullyQualifiedTypeName: org.apache.camel.support.ScheduledBatchPollingConsumer }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.ScheduledPollConsumer, newFullyQualifiedTypeName: org.apache.camel.support.ScheduledPollConsumer }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.ScheduledPollEndpoint, newFullyQualifiedTypeName: org.apache.camel.support.ScheduledPollEndpoint }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.SimpleRegistry, newFullyQualifiedTypeName: org.apache.camel.support.SimpleRegistry }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.SimpleUuidGenerator, newFullyQualifiedTypeName: org.apache.camel.support.SimpleUuidGenerator }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.SynchronizationAdapter, newFullyQualifiedTypeName: org.apache.camel.support.SynchronizationAdapter }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.SynchronousDelegateProducer, newFullyQualifiedTypeName: org.apache.camel.support.SynchronousDelegateProducer }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.TypedProcessorFactory, newFullyQualifiedTypeName: org.apache.camel.support.TypedProcessorFactory }
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.UtilToSupport
+displayName: org.apache.camel.util -> org.apache.camel.support (Camel 3)
+recipeList:
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.AsyncProcessorConverterHelper, newFullyQualifiedTypeName: org.apache.camel.support.AsyncProcessorConverterHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.AsyncProcessorHelper, newFullyQualifiedTypeName: org.apache.camel.support.AsyncProcessorHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.CamelContextHelper, newFullyQualifiedTypeName: org.apache.camel.support.CamelContextHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.CamelObjectInputStream, newFullyQualifiedTypeName: org.apache.camel.support.CamelObjectInputStream }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.EndpointHelper, newFullyQualifiedTypeName: org.apache.camel.support.EndpointHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.EventHelper, newFullyQualifiedTypeName: org.apache.camel.support.EventHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.ExchangeHelper, newFullyQualifiedTypeName: org.apache.camel.support.ExchangeHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.ExpressionComparator, newFullyQualifiedTypeName: org.apache.camel.support.ExpressionComparator }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.ExpressionListComparator, newFullyQualifiedTypeName: org.apache.camel.support.ExpressionListComparator }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.ExpressionToPredicateAdapter, newFullyQualifiedTypeName: org.apache.camel.support.ExpressionToPredicateAdapter }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.GroupIterator, newFullyQualifiedTypeName: org.apache.camel.support.GroupIterator }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.GroupTokenIterator, newFullyQualifiedTypeName: org.apache.camel.support.GroupTokenIterator }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.GZIPHelper, newFullyQualifiedTypeName: org.apache.camel.support.GZIPHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.IntrospectionSupport, newFullyQualifiedTypeName: org.apache.camel.support.IntrospectionSupport }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.LRUCache, newFullyQualifiedTypeName: org.apache.camel.support.LRUCache }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.LRUCacheFactory, newFullyQualifiedTypeName: org.apache.camel.support.LRUCacheFactory }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.MessageHelper, newFullyQualifiedTypeName: org.apache.camel.support.MessageHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.OrderedComparator, newFullyQualifiedTypeName: org.apache.camel.support.OrderedComparator }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.PlatformHelper, newFullyQualifiedTypeName: org.apache.camel.support.PlatformHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.PredicateAssertHelper, newFullyQualifiedTypeName: org.apache.camel.support.PredicateAssertHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.PredicateToExpressionAdapter, newFullyQualifiedTypeName: org.apache.camel.support.PredicateToExpressionAdapter }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.ResolverHelper, newFullyQualifiedTypeName: org.apache.camel.support.ResolverHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.ResourceHelper, newFullyQualifiedTypeName: org.apache.camel.support.ResourceHelper }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.util.UnitOfWorkHelper, newFullyQualifiedTypeName: org.apache.camel.support.UnitOfWorkHelper }
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.Uris
+displayName: http4 / https4 endpoints -> http / https
+description: >-
+  Camel 3's camel-http is the former camel-http4, and the http4 / https4 schemes are gone. Endpoint URIs are strings
+  (Java DSL, XML, properties), so this is a text replacement - review the diff.
+recipeList:
+  - org.openrewrite.text.FindAndReplace: { find: "https4://", replace: "https://", filePattern: "**/*.java;**/*.xml;**/*.properties;**/*.yml;**/*.yaml" }
+  - org.openrewrite.text.FindAndReplace: { find: "http4://", replace: "http://", filePattern: "**/*.java;**/*.xml;**/*.properties;**/*.yml;**/*.yaml" }
+  - org.openrewrite.text.FindAndReplace: { find: "camel.component.http4.", replace: "camel.component.http.", filePattern: "**/*.properties;**/*.yml;**/*.yaml" }
+
+# ============================================================================================================
+# Camel 3 -> 4 leftovers (stage 2) - same as .support/branch-sync/rewrite.yml's CamelSpringXml
+# ============================================================================================================
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.CamelSpringXml
+displayName: Camel 3 -> 4 renames in classic <camelContext> Spring XML
+description: >-
+  camel-upgrade-recipes' XmlDslRecipe only looks at /routes/route (the XML IO DSL); a <camelContext> inside
+  Spring <beans> is untouched. Element diff of camel-spring.xsd 3.22.4 vs 4.23.0.
+recipeList:
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/roundRobin", newName: roundRobinLoadBalancer }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/random", newName: randomLoadBalancer }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/failover", newName: failoverLoadBalancer }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/sticky", newName: stickyLoadBalancer }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/topic", newName: topicLoadBalancer }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//loadBalance/weighted", newName: weightedLoadBalancer }
+  # <inOnly uri=x/> / <inOut uri=x/> are gone: <to uri=x pattern="InOnly|InOut"/>. Attribute first, then rename.
+  - org.openrewrite.xml.AddTagAttribute: { elementName: "//inOnly", attributeName: pattern, newValue: InOnly }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//inOnly", newName: to }
+  - org.openrewrite.xml.AddTagAttribute: { elementName: "//inOut", attributeName: pattern, newValue: InOut }
+  - org.openrewrite.xml.ChangeTagName: { elementName: "//inOut", newName: to }
+
+# ============================================================================================================
+# Boot 4.1 leftovers (stage 3) - same as .support/branch-sync/rewrite.yml
+# ============================================================================================================
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.Boot41Relocations
+displayName: Types moved in Boot 4.1 / Spring Security 7 that UpgradeSpringBoot_4_0 leaves behind
+recipeList:
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.springframework.boot.actuate.metrics.MetricsEndpoint
+      newFullyQualifiedTypeName: org.springframework.boot.micrometer.metrics.actuate.endpoint.MetricsEndpoint
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.springframework.boot.actuate.health.HealthEndpoint
+      newFullyQualifiedTypeName: org.springframework.boot.health.actuate.endpoint.HealthEndpoint
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.springframework.boot.http.client.ClientHttpRequestFactorySettings
+      newFullyQualifiedTypeName: org.springframework.boot.http.client.HttpClientSettings
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.springframework.security.oauth2.server.authorization.config.annotation.web.configuration.OAuth2AuthorizationServerConfiguration
+      newFullyQualifiedTypeName: org.springframework.security.config.annotation.web.configuration.OAuth2AuthorizationServerConfiguration
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.springframework.security.oauth2.server.authorization.config.annotation.web.configurers.OAuth2AuthorizationServerConfigurer
+      newFullyQualifiedTypeName: org.springframework.security.config.annotation.web.configurers.oauth2.server.authorization.OAuth2AuthorizationServerConfigurer
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.LoggingFilePathFix
+displayName: Undo the Boot chain's logging.file.path -> logging.file.name.path
+description: >-
+  Every UpgradeSpringBoot_3_x / 4_0 runs the chain down to 2.2, whose `logging.file -> logging.file.name` (except: [.+])
+  still fires on a nested YAML `logging: file: path:` and turns it into logging.file.name.path - compiles, starts,
+  passes the tests, and silently logs to the default place. Hit in stage 2 of the fixture run (2026-12-04), so it runs
+  after the Boot recipes of stage 2 AND stage 3.
+recipeList:
+  - org.openrewrite.java.spring.ChangeSpringPropertyKey:
+      oldPropertyKey: logging.file.name.path
+      newPropertyKey: logging.file.path
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.Boot4Config
+displayName: application.yml / .properties after the Boot recipes
+recipeList:
+  # Jackson 3 turns on FAIL_ON_NULL_FOR_PRIMITIVES & co.: a JSON body without a boolean becomes a 400. Keep the
+  # Jackson 2 defaults; drop this line per application once its payloads are checked.
+  - org.openrewrite.java.spring.AddSpringProperty:
+      property: spring.jackson.use-jackson2-defaults
+      value: "true"
+      pathExpressions: ["**/src/main/resources/application.yml", "**/src/main/resources/application.properties"]
+
+# ============================================================================================================
+# Pinned versions, last in every stage
+# ============================================================================================================
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.PinsStage1
+displayName: "Stage 1 versions: Boot 2.7.18, Camel 3.22.4, Spring Cloud 2021.0.9"
+recipeList:
+  - org.openrewrite.maven.ChangeParentPom: { oldGroupId: org.springframework.boot, oldArtifactId: spring-boot-starter-parent, newVersion: 2.7.18, allowVersionDowngrades: true }
+  - org.openrewrite.maven.UpgradeDependencyVersion: { groupId: org.springframework.boot, artifactId: spring-boot-dependencies, newVersion: 2.7.18 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: spring-boot.version, newValue: 2.7.18 }
+  - org.openrewrite.maven.UpgradeDependencyVersion: { groupId: org.springframework.cloud, artifactId: spring-cloud-dependencies, newVersion: 2021.0.9 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: spring-cloud.version, newValue: 2021.0.9 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: camel.version, newValue: 3.22.4 }
+  - org.openrewrite.maven.UpgradeDependencyVersion: { groupId: "org.apache.camel*", artifactId: "*", newVersion: 3.22.4 }
+  - org.openrewrite.maven.RemoveRedundantDependencyVersions: { groupPattern: "org.apache.camel*", onlyIfManagedVersionIs: ANY }
+  - com.creed.upgrade.LeaveTestVersionsToBoot
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.PinsStage2
+displayName: "Stage 2 versions: Boot 3.5.16, Camel 4.18.6, Spring Cloud 2025.0.3"
+recipeList:
+  - org.openrewrite.maven.ChangeParentPom: { oldGroupId: org.springframework.boot, oldArtifactId: spring-boot-starter-parent, newVersion: 3.5.16, allowVersionDowngrades: true }
+  - org.openrewrite.maven.UpgradeDependencyVersion: { groupId: org.springframework.boot, artifactId: spring-boot-dependencies, newVersion: 3.5.16 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: spring-boot.version, newValue: 3.5.16 }
+  - org.openrewrite.maven.UpgradeDependencyVersion: { groupId: org.springframework.cloud, artifactId: spring-cloud-dependencies, newVersion: 2025.0.3 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: spring-cloud.version, newValue: 2025.0.3 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: camel.version, newValue: 4.18.6 }
+  - org.openrewrite.maven.UpgradeDependencyVersion: { groupId: "org.apache.camel*", artifactId: "*", newVersion: 4.18.6 }
+  - com.creed.upgrade.LeaveTestVersionsToBoot
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.PinsStage3
+displayName: "Stage 3 versions: Boot 4.1.3, Camel 4.22.3, Spring Cloud 2025.1.5"
+recipeList:
+  - org.openrewrite.maven.ChangeParentPom: { oldGroupId: org.springframework.boot, oldArtifactId: spring-boot-starter-parent, newVersion: 4.1.3, allowVersionDowngrades: true }
+  - org.openrewrite.maven.UpgradeDependencyVersion: { groupId: org.springframework.boot, artifactId: spring-boot-dependencies, newVersion: 4.1.3 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: spring-boot.version, newValue: 4.1.3 }
+  - org.openrewrite.maven.UpgradeDependencyVersion: { groupId: org.springframework.cloud, artifactId: spring-cloud-dependencies, newVersion: 2025.1.5 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: spring-cloud.version, newValue: 2025.1.5 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: camel.version, newValue: 4.22.3 }
+  - org.openrewrite.maven.UpgradeDependencyVersion: { groupId: "org.apache.camel*", artifactId: "*", newVersion: 4.22.3 }
+  - com.creed.upgrade.LeaveTestVersionsToBoot
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.LeaveTestVersionsToBoot
+displayName: Test library versions back to the Boot BOM
+description: >-
+  JUnit4to5Migration / the Mockito recipes write explicit "newest on the day" versions (junit-jupiter 5.14.5 next to
+  Boot 2.7's 5.8.2 in the fixture run): not deterministic, and not what the stage's Boot manages.
+recipeList:
+  - org.openrewrite.maven.RemoveRedundantDependencyVersions: { groupPattern: "org.junit*", onlyIfManagedVersionIs: ANY }
+  - org.openrewrite.maven.RemoveRedundantDependencyVersions: { groupPattern: org.mockito, onlyIfManagedVersionIs: ANY }
+  - org.openrewrite.maven.RemoveRedundantDependencyVersions: { groupPattern: org.assertj, onlyIfManagedVersionIs: ANY }

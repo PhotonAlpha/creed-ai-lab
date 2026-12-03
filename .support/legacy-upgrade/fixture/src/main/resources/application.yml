@@ -1,0 +1,7 @@
+camel:
+  springboot:
+    name: legacy
+downstream:
+  host: localhost:9999
+logging:
+  path: target/logs
