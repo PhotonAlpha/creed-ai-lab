@@ -187,7 +187,7 @@ property* (`ExchangeExtension.setSafeCopyProperty`, private key, immutable recor
 `removeProperty` / `removeProperties("*")` never touch that map, and `Exchange.copy()` carries it into multicast
 branches and wireTap copies, so every processor on every pool sees it. Don't turn it back into an ordinary property:
 those are a plain map and `DefaultExchange` is `final`, so nothing can guard one. Simple's
-`${exchangeProperty.originalRequest}` cannot see it. **Don't use
+`${exchangeProperty.originalRequest}` cannot see it. `originalMessage(exchange)` = the whole original `Message` (header snapshot of every `servlet:` request + the JSON body; fresh copy per call, no `HttpServletRequest`). **Don't use
 `getUnitOfWork().getOriginalInMessage()`** instead: it throws `IllegalStateException` while
 `allowUseOriginalMessage` is off (Camel 4 default), and when on, each multicast branch / wireTap copy has its own
 UoW whose "original" is the body at the split; on the main exchange a second read of the cached stream is empty.

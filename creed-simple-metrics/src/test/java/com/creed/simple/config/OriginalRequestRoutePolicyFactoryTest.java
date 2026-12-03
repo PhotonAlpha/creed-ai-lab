@@ -3,6 +3,7 @@ package com.creed.simple.config;
 import org.apache.camel.CamelContext;
 import org.apache.camel.Endpoint;
 import org.apache.camel.Exchange;
+import org.apache.camel.Message;
 import org.apache.camel.builder.RouteBuilder;
 import org.apache.camel.impl.DefaultCamelContext;
 import org.apache.camel.spi.RoutePolicy;
@@ -19,6 +20,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static com.creed.simple.config.OriginalRequestRoutePolicyFactory.carryOver;
+import static com.creed.simple.config.OriginalRequestRoutePolicyFactory.originalMessage;
 import static com.creed.simple.config.OriginalRequestRoutePolicyFactory.originalRequest;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -53,6 +55,9 @@ class OriginalRequestRoutePolicyFactoryTest {
         Exchange exchange = new DefaultExchange(camel);
         exchange.getExchangeExtension().setFromEndpoint(from);
         exchange.getIn().setHeader(Exchange.CONTENT_TYPE, contentType);
+        exchange.getIn().setHeader(Exchange.HTTP_METHOD, "POST");
+        exchange.getIn().setHeader("X-Request-Id", "r-1");
+        exchange.getIn().setHeader("Accept", List.of("application/json", "text/plain"));
         exchange.getIn().setBody(new ByteArrayInputStream(JSON.getBytes(StandardCharsets.UTF_8)));
         policy.onExchangeBegin(null, exchange);
         return exchange;
@@ -137,5 +142,73 @@ class OriginalRequestRoutePolicyFactoryTest {
         other.getIn().setBody("x");
         carryOver(new DefaultExchange(camel), other);
         assertThat(originalRequest(other)).isEqualTo(JSON);
+    }
+
+    // ---------------------------------------------------------------- originalMessage
+
+    @Test
+    void theOriginalMessageHasTheBoundHeadersAndTheJsonBody() {
+        Exchange exchange = restRequest("servlet:/api/fulfillment", "application/json");
+        // route code moves on: binding turns the body into a Map, a step strips the headers
+        exchange.getIn().setBody(java.util.Map.of("orderId", "o-1"));
+        exchange.getIn().removeHeaders("*");
+
+        Message original = originalMessage(exchange);
+
+        assertThat(original.getBody()).isEqualTo(JSON);
+        assertThat(original.getHeader("x-request-id")).as("case-insensitive like any message").isEqualTo("r-1");
+        assertThat(original.getHeader(Exchange.HTTP_METHOD)).isEqualTo("POST");
+        assertThat(original.getHeader("Accept")).isEqualTo(List.of("application/json", "text/plain"));
+        assertThat(original.getExchange()).isSameAs(exchange);
+    }
+
+    @Test
+    void changingTheReturnedMessageChangesNothing() {
+        Exchange exchange = restRequest("servlet:/api/fulfillment", "application/json");
+
+        Message first = originalMessage(exchange);
+        first.setHeader("X-Request-Id", "tampered");
+        first.removeHeader(Exchange.HTTP_METHOD);
+        first.setBody("tampered");
+
+        Message second = originalMessage(exchange);
+        assertThat(second).isNotSameAs(first);
+        assertThat(second.getHeader("X-Request-Id")).isEqualTo("r-1");
+        assertThat(second.getHeader(Exchange.HTTP_METHOD)).isEqualTo("POST");
+        assertThat(second.getBody()).isEqualTo(JSON);
+        assertThat(exchange.getIn().getBody()).isEqualTo(JSON);
+    }
+
+    @Test
+    void aNonJsonRequestKeepsItsHeadersButNotItsBody() {
+        Exchange exchange = restRequest("servlet:/api/upload", "multipart/form-data; boundary=x");
+
+        Message original = originalMessage(exchange);
+        assertThat(original.getHeader("X-Request-Id")).isEqualTo("r-1");
+        assertThat(original.getBody()).isNull();
+        assertThat(exchange.getIn().getBody()).as("stream left unread").isInstanceOf(ByteArrayInputStream.class);
+        assertThat(originalMessage(restRequest("timer:tick", "application/json"))).isNull();
+    }
+
+    @Test
+    void branchesAndCarriedOverExchangesGetTheMessageToo() throws Exception {
+        List<Object> seen = new CopyOnWriteArrayList<>();
+        camel.addRoutes(new RouteBuilder() {
+            @Override
+            public void configure() {
+                from("direct:msg").multicast().parallelProcessing().to("direct:m1", "direct:m2");
+                from("direct:m1").removeHeaders("*").process(e -> seen.add(originalMessage(e).getHeader("X-Request-Id")));
+                from("direct:m2").setBody(constant("x")).process(e -> seen.add(originalMessage(e).getBody()));
+            }
+        });
+        Exchange exchange = restRequest("servlet:/api/fulfillment", "application/json");
+        camel.createProducerTemplate().send("direct:msg", exchange);
+
+        Exchange fresh = new DefaultExchange(camel);
+        carryOver(exchange, fresh);
+
+        assertThat(exchange.getException()).isNull();
+        assertThat(seen).containsExactlyInAnyOrder("r-1", JSON);
+        assertThat(originalMessage(fresh).getHeader("X-Request-Id")).isEqualTo("r-1");
     }
 }

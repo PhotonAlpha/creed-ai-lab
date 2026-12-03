@@ -104,6 +104,11 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   ×3, audit line `pool[route 1/2 …; total 1/4 …]`, gauges `camelHttpPool-catalog-bulk` total.max 4 / 1 connection vs
   `camelHttpPool` 0, `http_client_request_seconds` still on `catalog-resource`; `/fulfillment` bulk fetches logged by
   `LoadBalancerAuditInterceptor` (RestClient), camel-http pools untouched; SIGTERM closes both pools, no exception.
+- 2026-12-03: **`originalMessage(exchange)`** — `OriginalRequestRoutePolicyFactory` now also snapshots the In headers
+  (every `servlet:` request; body still JSON only) and returns a fresh `DefaultMessage` per call: the stand-in for
+  `getUnitOfWork().getOriginalInMessage()` that works in multicast / wireTap copies. Headers are the bound ones (after both
+  header filters), not raw HTTP; no `HttpServletRequest`. `OriginalRequestRoutePolicyFactoryTest` (10);
+  `docs/camel-original-request-property.md` §2.
 - 2026-11-08: **the original request is read-only** — `OriginalRequestRoutePolicyFactory` stores it as a safe-copy
   property (private key, immutable record); route code reads `originalRequest(exchange)` (the six fulfillment
   processors switched), `carryOver(from, to)` for a `ProducerTemplate` exchange. `setProperty` / `removeProperties("*")`

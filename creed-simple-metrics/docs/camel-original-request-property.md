@@ -58,6 +58,33 @@ originalRequest(exchange)   // 没有 JSON 请求体时为 null
 - 测试：`OriginalRequestRoutePolicyFactoryTest`（`setProperty` / `removeProperties("*")` 之后、`parallelProcessing`
   multicast 两个分支各自尝试删除 / 覆盖之后、wireTap 副本里，读到的都是原始请求；只存一次；只处理 servlet + JSON）。
 
+### 整个原始消息：`originalMessage(exchange)`（2026-12-03）
+
+要的是 `getUnitOfWork().getOriginalInMessage()` 那样的 `Message`（header + body）时：
+
+```java
+import static com.creed.simple.config.OriginalRequestRoutePolicyFactory.originalMessage;
+
+Message original = originalMessage(exchange);   // 不是 servlet: 进来的 exchange 为 null
+original.getHeader("X-Request-Id");             // 不区分大小写，和普通 Message 一样
+original.getHeader(Exchange.HTTP_METHOD);       // CamelHttpMethod / Uri / Query / Path …… 都在
+original.getBody();                             // JSON 请求体（String），其他 Content-Type 为 null
+```
+
+- **内容**：入口那一刻 In 消息的 header 快照 + JSON body。header 是 servlet 绑定**之后**的：HTTP 头（已经过
+  `HeaderWhitelistFilter` 和 `RestHeaderFilterStrategy`）、query 参数、`CamelHttp*`。不是原始 HTTP 报文。
+- **header 对所有 `servlet:` 请求都存**，body 仍然只存 JSON——multipart 上传的流不读。所以现在非 JSON 请求也有
+  `originalMessage`（body 为 `null`），`originalRequest` 的返回值不变。
+- **每次调用都是新的 `DefaultMessage`**（绑定到当前 exchange），header map 是快照的副本：改它、删它都不影响存着的原始请求，
+  也不影响 exchange 自己的消息。存着的快照本身不可修改（多值 header 的 List 也复制成不可修改的）。
+- **不是 `HttpMessage`**，拿不到 `HttpServletRequest`：servlet 请求在响应发出后会被 Tomcat 回收，wireTap 副本可能比它活得久。
+- 传播范围和 `originalRequest` 完全一样（同一个 safe-copy property，见第 6 节）；`carryOver` 也一起带过去。
+- 和 `getOriginalInMessage()` 比：不需要 `allowUseOriginalMessage`，multicast 分支 / wireTap / 主 exchange 后面的
+  processor 拿到的都是**入口**那份，而不是分叉时的 body 或读空的流。
+- 开销：每个请求多一份 header map 的浅拷贝（几十个条目），JSON body 仍然只有一份 String，副本之间共享。
+- 测试：`OriginalRequestRoutePolicyFactoryTest` 新增 4 个（header + body、返回值改了不影响、非 JSON 只有 header、
+  multicast 分支和 `carryOver`）。
+
 ## 3. `RoutePolicyFactory` 为什么能起作用
 
 一条链，从 Spring bean 到每次请求的回调：
