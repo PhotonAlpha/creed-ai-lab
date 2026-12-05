@@ -19,6 +19,19 @@ releases and reviews; the analysis itself is computed per request. Page `/migrat
   run repo1 → repo2. Categories say *what differs*: `CONTENT_DIFFERS`, `ONLY_IN_REPO2` new; `BOTH_MODIFIED`,
   `DELETED_UPSTREAM`, `UPSTREAM_REFACTORING`, `AUTO_SYNC`, `NEW_CODE` stay in the enum (and in the frontend's
   `LEGACY_CATEGORIES`) only so saved runs deserialize — never delete them while such runs exist.
+- **Renamed repo2** (2026-12-05): `source/RenameMapping.infer` + `source/MappedTree` — when repo2 renamed packages /
+  module directories wholesale (`cn.iocoder.yudao -> com.acme.lab`, `yudao-* -> acme-*`), repo2 is read under repo1's
+  names (paths and text) **before** `TreeDiff`, in both modes, for the analysis and the diff view. Votes come from
+  files whose name is unique in both trees. Package rule: ≥10% of those pairs, ≥3, and a rename (old package gone
+  from repo2, new absent from repo1). Directory rule: ≥2 votes, a rename, and only from pairs whose package matches
+  after the package rules — otherwise a module rename + one moved package (`socail -> social`) flattened the move.
+  Output goes back to repo2's real paths (`Trees.realRepo2Path`: targets, `changedFiles.oldPath`, refactorings'
+  after side); the diff view accepts real paths (`Trees.repo2Path`) but shows the mapped names / text.
+- `service/RefactoringChunks` — RefactoringMiner's run split by **top-level module** (`refactorings.chunk-files`
+  500 repo1 files, `threads` 0 = cpus/2 ≤ 4) when the input is bigger than one chunk; a chunk's repo2 side = its
+  modules' selected files + same-named candidates. A failing chunk is a warning, not a failed analysis. Measured on
+  ruoyi (832 / 3505): one run >22 min, two chunks 4.5 min, same structural results; module chunks **without** the
+  rename mapping lost 92 of 103 moved methods. Small inputs are one run, exactly as before (the demo).
 - `service/RefactoringDetector` — RefactoringMiner `detectAtDirectories`, reduced to `DetectedRefactoring`
   / `CodeLocation` records (nothing else sees its API). `RefactoringIndex` indexes the run by its *before* (repo1)
   side: method relocations / splits matched by **file + overlapping line range**, class moves by FQCN.
@@ -60,6 +73,12 @@ releases and reviews; the analysis itself is computed per request. Page `/migrat
   differences: `auto_increment`, `datetime(6)`, `longtext` for JSON (text = 64 KB), table-level foreign keys (an inline
   `references` is silently ignored), `item_key(750)` prefix in the unique key (InnoDB 3072-byte limit), `modify` not
   `alter column`. No test runs MySQL (no Docker in tests) — verify by hand on a `mysql:8.4` container.
+- **Diff view is per file** (2026-12-05): the list comes from `withTrees` (tree diff only, no RefactoringMiner — 6054
+  files of ruoyi in 2.6 s); `render` opens the sources again via `MigrationRiskService.withSources` (no tree diff) and
+  runs `diffAtDirectories` on the **one pair** shown (moved file written at its own path, then at repo1's path if RM
+  does not pair them). Was: one `diffAtDirectories` over the whole export before any page — minutes on a big repo.
+  Cost: "moved to another file" marks only see the pair's other side. Same-named counterpart = longest common path
+  tail, none on a tie. LRU: 8 lists, 64 rendered files.
 - `DiffViewService` + `web/DiffViewController` + `templates/diff.html`: `diffAtDirectories` (repo1 left, repo2 right)
   on the same exported subset → `DirComparator` → RefactoringMiner's own `MonacoCore.makeDiffConfig()`; its
   `web/dist/*.js|css` are served from its jar at `/api/migration-risk/view/assets/`. One-sided files get a one-sided
@@ -96,6 +115,9 @@ releases and reviews; the analysis itself is computed per request. Page `/migrat
 
 - **RefactoringMiner version vs JDK**: 3.1.x is compiled for Java 23 (class 67), 3.0.13 is the last Java-21 build.
   The pom pins 3.1.6 since 2026-10-25 → run and test on JDK 25; JDK 21 fails with `UnsupportedClassVersionError`.
+  **Don't downgrade to 3.0.13 for JDK 21** (tried 2026-12-04): its 71 tests pass, but on a real repo pair it dies inside
+  its own matcher (`NPE: "statement2" is null`, one of ~40 unguarded `statement2.getParent()` sites) and one RM
+  failure fails the whole analysis. Went back to 3.1.6 on JDK 25.
 - **Exclusions in the pom are load-bearing**: github-api, p4java, spark-core, rendersnake, jcommander,
   logback-classic. Without them Jetty 9, javax.servlet and **Spring 4.1.6** land next to Boot 4 (176 MB →
   51 MB). `commons-io` must then be declared directly — it only came via github-api, and directory mode

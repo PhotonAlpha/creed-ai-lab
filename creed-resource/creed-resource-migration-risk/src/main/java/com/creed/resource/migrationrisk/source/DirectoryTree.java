@@ -14,7 +14,7 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -30,7 +30,8 @@ public final class DirectoryTree implements SourceTree {
 
     private final Path root;
     private final Map<String, Path> files;
-    private final Map<String, Optional<String>> ids = new HashMap<>();
+    // concurrent: a renamed repo2 (MappedTree.prefetch) asks content ids from many threads
+    private final Map<String, Optional<String>> ids = new ConcurrentHashMap<>();
     private Map<String, List<String>> byName;
 
     public DirectoryTree(Path root, Set<String> excludes) {

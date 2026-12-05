@@ -26,6 +26,7 @@ import java.util.regex.Pattern;
  * @param jira                 where "create Jira issue" goes; {@code mock} keeps it in memory
  * @param extensionMappings    file formats the migration converted ({@code vm: ftl}): a changed {@code x.vm} is
  *                             looked up as {@code x.ftl} in repo2 and reported TEMPLATE_CONVERTED
+ * @param refactorings         how RefactoringMiner's run is split into module chunks run in parallel
  */
 @Validated
 @ConfigurationProperties("migration-risk")
@@ -42,7 +43,8 @@ public record MigrationRiskProperties(
         Remotes remotes,
         Jira jira,
         Jobs jobs,
-        Demo demo) {
+        Demo demo,
+        Refactorings refactorings) {
 
     /** properties / yml under a resources/ or config/ directory: application config, not CI or chart files. */
     public static final String DEFAULT_CONFIG_FILES = "(.*/)?(resources|config)/.*\\.(properties|ya?ml)";
@@ -57,6 +59,27 @@ public record MigrationRiskProperties(
         remotes = remotes == null ? new Remotes(List.of(), false, java.time.Duration.ofMinutes(1), List.of()) : remotes;
         jira = jira == null ? new Jira(true, null, "MIG", "Task", null, null) : jira;
         jobs = jobs == null ? new Jobs(2, 10, java.time.Duration.ofMinutes(30)) : jobs;
+        refactorings = refactorings == null ? new Refactorings(0, 0) : refactorings;
+    }
+
+    /**
+     * RefactoringMiner's run split by top-level module. One run over a big project is single-threaded and its
+     * cross-file move detection grows much faster than linearly: ruoyi-vue-pro's 832 / 3505 files never finished in
+     * 22 minutes as one run, and took 4.5 minutes as two module chunks with the same structural results. A class
+     * moved to another module is still found (its same-named repo2 files go into its chunk); a method moved across
+     * modules is not.
+     *
+     * @param chunkFiles repo1 Java files per chunk (whole modules, biggest first); a project at or below it is one
+     *                   run, exactly as before. 0 = 500
+     * @param threads    chunks run at once, each one RefactoringMiner run (CPU and ~1 GB heap each). 0 = half the
+     *                   processors, at most 4
+     */
+    public record Refactorings(@Min(0) int chunkFiles, @Min(0) int threads) {
+
+        public Refactorings {
+            chunkFiles = chunkFiles == 0 ? 500 : chunkFiles;
+            threads = threads == 0 ? Math.clamp(Runtime.getRuntime().availableProcessors() / 2, 1, 4) : threads;
+        }
     }
 
     /**

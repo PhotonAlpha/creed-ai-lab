@@ -59,7 +59,6 @@ public class DiffViewController {
             }
             model.addAttribute("files", set.files());
             model.addAttribute("current", set.files().get(current));
-            model.addAttribute("refactoringCount", set.refactoringCount());
             DiffViewService.FileDiff shownFile = set.files().get(current);
             if (shownFile.text() && target != null && !target.isBlank() && !target.equals(shownFile.right())) {
                 // repo2 keeps this file's content elsewhere (a config key in repo2B's config/application.yml)
@@ -67,7 +66,9 @@ public class DiffViewController {
                 model.addAttribute("current", view.file());
                 model.addAttribute("config", view.config());
             } else {
-                model.addAttribute("config", set.config(current));
+                DiffViewService.Rendered shown = diffs.render(in, set, current);
+                model.addAttribute("config", shown.config());
+                model.addAttribute("refactoringCount", shown.refactorings());
             }
             UriComponentsBuilder self = UriComponentsBuilder.fromPath("/api/migration-risk/view/diff")
                     .queryParam("mode", mode).queryParam("repo1Path", repo1Path).queryParam("repo2Path", repo2Path);

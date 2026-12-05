@@ -54,12 +54,16 @@ carry `fields[0].field` (`repo1Path`, `repo2Head`, `path`, ...) so the page mark
 
 ## How it decides
 
+When repo2 renamed packages / module directories wholesale, repo2 is first read under repo1's names
+(`RenameMapping.infer` → `MappedTree`: paths and text; a warning names the rules) — everything below then pairs as
+if nothing had been renamed, and targets are shown at repo2's real paths again.
 `TreeDiff.diff(repo2, repo1)` over whole trees (content ids; old = repo2's path, new = repo1's; identical content at
 another path = RENAMED, not reported). Before parsing, two kinds of files leave the analysis: what a whole-file
 ignore rule matches (its repo2 side stays in RefactoringMiner's input, as a move target), and Java files that are the
 same token for token once imports, comments and whitespace are gone (`JavaTokens`; still counted in "nothing to
-report"). `max-changed-files` counts what is left. One RefactoringMiner run **repo1 → repo2** over the differing Java files +
-repo2 same-name files (`RefactoringIndex`: before = repo1, after = repo2). `JavaRiskAnalyzer`, per repo1 class: find it
+report"). `max-changed-files` counts what is left. RefactoringMiner **repo1 → repo2** over the differing Java files +
+repo2 same-name files — one run up to 500 repo1 files, above that one run per chunk of whole top-level modules,
+in parallel (`RefactoringChunks`) (`RefactoringIndex`: before = repo1, after = repo2). `JavaRiskAnalyzer`, per repo1 class: find it
 in repo2 (class move, same path, same file name; else `TARGET_MISSING` / `TARGET_SPLIT`), then per method: same
 normalized text → nothing; different → `CONTENT_DIFFERS` (line diff of the method); not there → RM split
 (`TARGET_SPLIT`), RM move/rename (`RELOCATED`, or `ALREADY_SYNCED` when identical), overload (`CONTENT_DIFFERS`), else
@@ -72,6 +76,21 @@ an API match alone in its file (the migration's own rewrite). Details read like 
 `+` = repo2), the same direction as the diff page.
 
 ## Current state
+
+2026-12-05 (later): **diff page per file**: list from the tree diff, RefactoringMiner on the shown pair only. ruoyi
+master vs master-jdk17 (the URL from the page): first load 5.3 s (list 2.6 s), cached file 0.8 s, others 0.9–4.4 s
+— the old whole-set `diffAtDirectories` ran for minutes. Cross-file "moved to/from" marks now only see the pair.
+
+2026-12-05: **renamed repo2 + module chunks** (asked for: big projects hung; 13 000-file project never answered).
+`RenameMapping` / `MappedTree` (package rules ≥10% of uniquely named classes, ≥3, a rename; directory rules only from
+pairs whose package already matches) applied before `TreeDiff`, in the analysis and the diff view; `RefactoringChunks`
+(`migration-risk.refactorings.chunk-files` 500, `threads` 0 = cpus/2 ≤ 4 — defaults in code, not in
+`application.yml`); a failing chunk is a warning. `DirectoryTree` content ids are concurrent now. Measured on the
+ruoyi-vue-pro master vs master-jdk17 subset (832 / 3505 Java files, data in `tmp/mr/`), folder mode, h2:
+renamed copy (`cn.iocoder.yudao -> com.acme.lab`, `yudao-* -> acme-*`) **512 s** in-service (RM chunks 504 s / 280 s,
+both in one JVM, `-Xmx6g`, old gen ~90% — GC-bound) vs the same data un-renamed 783 s (run alongside a second analysis).
+Same HIGH (54) and TARGET_MISSING (127); 797 of 802 repo1 file records identical, the renamed run finds 7 more
+RELOCATED. Before the change the renamed data was one RM run of 29 min (RM alone). **76 tests pass.**
 
 2026-11-02: **large repos** — cosmetic-only Java files (imports / comments / formatting, i.e. most of a javax →
 jakarta migration) and whole-file ignore rules are taken out before RefactoringMiner and JDT; `GitTree.read` opens the
@@ -125,7 +144,11 @@ live `MIGRATION` / `JAVA` / `done` events — no buffering.
 ## Open items
 
 - Progress inside a RefactoringMiner run is unknowable (one call, no callback): on 2026-10-25 a run over 364 Java
-  files took ~5.5 min with nothing to report but elapsed time. Without a baseline the run covers every differing
+  files took ~5.5 min with nothing to report but elapsed time. Since 2026-12-05 a big input reports per module chunk;
+  a chunk has no timeout (RM ignores interrupts — a real one needs a child process). Not done yet: a per-file-pair
+  cache of RM results in the database (keyed by blob ids, so a re-run only redoes what changed). A method moved
+  across modules is not seen across chunks. 
+- Not yet run on the real 13 000-file pair. Without a baseline the run covers every differing
   Java file — on a migrated project most of them. Cancelling does not interrupt a run in
   flight — the job stops at the next report. Jobs live in memory (lost on restart; kept `jobs.retention` = 30 min).
 - The diff view recomputes the AST diff per inputs — cached, 8 entries — synchronously.

@@ -2,8 +2,8 @@ package com.creed.resource.migrationrisk.service;
 
 import com.creed.resource.migrationrisk.config.MigrationRiskProperties;
 import com.creed.resource.migrationrisk.git.ChangedFile;
-import com.creed.resource.migrationrisk.service.MigrationRiskService.Exported;
 import com.creed.resource.migrationrisk.service.MigrationRiskService.Inputs;
+import com.creed.resource.migrationrisk.service.MigrationRiskService.Trees;
 import com.creed.resource.migrationrisk.source.SourceTree;
 import gui.webdiff.dir.DirComparator;
 import gui.webdiff.viewers.monaco.MonacoCore;
@@ -12,8 +12,6 @@ import org.eclipse.jgit.diff.Edit;
 import org.eclipse.jgit.diff.HistogramDiff;
 import org.eclipse.jgit.diff.RawText;
 import org.eclipse.jgit.diff.RawTextComparator;
-import org.refactoringminer.api.Refactoring;
-import org.refactoringminer.astDiff.models.ASTDiff;
 import org.refactoringminer.astDiff.models.ProjectASTDiff;
 import org.refactoringminer.rm1.GitHistoryRefactoringMinerImpl;
 import org.springframework.stereotype.Service;
@@ -23,74 +21,61 @@ import tools.jackson.databind.json.JsonMapper;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.TreeSet;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 /**
- * RefactoringMiner's AST diff of an analysis — repo1 on the left, repo2 (both repo2s) on the right — in the shape its
- * own Monaco viewer renders. Same file subset as the analysis.
+ * The diff page: repo1 on the left, repo2 (both repo2s) on the right, one file pair at a time in RefactoringMiner's
+ * own Monaco viewer.
  *
- * <p>The viewer config comes from RefactoringMiner's {@link MonacoCore#makeDiffConfig()} unchanged, so the page
- * shows exactly what RefactoringMiner's web diff shows (moved / updated / deleted / inserted, "moved to file",
- * rename tooltips) — only served by this module instead of its Spark server.
+ * <p><b>Per file, not per project</b> (since 2026-12-05). The page used to run RefactoringMiner's
+ * {@code diffAtDirectories} over every differing file before showing any one of them — on ruoyi-vue-pro that is the
+ * same many-minute run as the analysis. Now the file list comes from the tree diff alone, and RefactoringMiner runs
+ * on the one pair being opened (milliseconds to seconds). The price: "moved to / from another file" marks only see
+ * the other side of the same pair, not the rest of the project.
+ *
+ * <p>The viewer config of a Java pair comes from RefactoringMiner's {@link MonacoCore#makeDiffConfig()} unchanged;
+ * non-Java and one-sided files get a JGit histogram line diff in the same shape.
  */
 @Service
 @Slf4j
 public class DiffViewService {
 
     /**
-     * One file in the diff, for navigation. {@code status}: MODIFIED (a pair RefactoringMiner mapped), ADDED (only
-     * on the right — only repo2 has it) or DELETED (only on the left — only repo1 has it); the last two have one
-     * empty side.
-     * {@code text}: a non-Java file (config, template ...) shown as a plain line diff — RefactoringMiner reads Java only.
+     * One file in the diff, for navigation. {@code status}: MODIFIED (both sides), ADDED (only on the right — only
+     * repo2 has it) or DELETED (only on the left — only repo1 has it). {@code text}: a non-Java file, shown as a
+     * plain line diff — RefactoringMiner reads Java only.
      */
     public record FileDiff(int index, String left, String right, boolean moved, String status, boolean text) {
     }
 
-    /** A non-Java file pair, read while the trees were open; null text = that side has no such file. */
+    /** A pair read while the trees were open; null text = that side has no such file. */
     record TextPair(String left, String right, String leftText, String rightText) {
     }
 
-    /** All file pairs; {@link #config} renders one of them. */
-    public static final class DiffSet {
-        private final DirComparator comparator;
-        private final ProjectASTDiff project;
-        private final List<Refactoring> refactorings;
-        private final List<FileDiff> files;
-        private final Map<Integer, TextPair> texts = new LinkedHashMap<>();
-        private final JsonMapper json;
+    /** One rendered file: the viewer config, and RefactoringMiner's refactorings in it (null for a line diff). */
+    public record Rendered(String config, Integer refactorings) {
+    }
 
-        DiffSet(DirComparator comparator, ProjectASTDiff project, List<TextPair> textPairs, JsonMapper json) {
-            this.comparator = comparator;
-            this.project = project;
-            this.refactorings = project.getRefactorings();
-            this.json = json;
-            List<FileDiff> list = new ArrayList<>();
-            for (int i = 0; i < comparator.getNumOfDiffs(); i++) {
-                ASTDiff d = comparator.getASTDiff(i);
-                list.add(new FileDiff(i, d.getSrcPath(), d.getDstPath(), comparator.isMoveDiff(i), "MODIFIED", false));
-            }
-            // DirComparator only lists mapped pairs; a file that exists on one side only would be invisible.
-            for (String path : new TreeSet<>(comparator.getAddedFilesName())) {
-                list.add(new FileDiff(list.size(), null, path, false, "ADDED", false));
-            }
-            for (String path : new TreeSet<>(comparator.getRemovedFilesName())) {
-                list.add(new FileDiff(list.size(), path, null, false, "DELETED", false));
-            }
-            for (TextPair t : textPairs) {
-                String status = t.leftText() == null ? "ADDED" : t.rightText() == null ? "DELETED" : "MODIFIED";
-                texts.put(list.size(), t);
-                list.add(new FileDiff(list.size(), t.leftText() == null ? null : t.left(),
-                        t.rightText() == null ? null : t.right(), false, status, true));
-            }
-            this.files = List.copyOf(list);
+    /** The files of one comparison. Paths only — nothing is read or parsed until a file is shown. */
+    public static final class DiffSet {
+        private final List<FileDiff> files;
+        /** One of repo2's own paths as the set names it: different when repo2 is read under repo1's names. */
+        private final UnaryOperator<String> repo2Path;
+
+        DiffSet(List<FileDiff> files, UnaryOperator<String> repo2Path) {
+            this.files = List.copyOf(files);
+            this.repo2Path = repo2Path;
         }
 
         public List<FileDiff> files() {
@@ -98,160 +83,118 @@ public class DiffViewService {
         }
 
         /**
-         * The same shape MonacoCore emits, for a file on one side only: the whole file as one inserted (or
-         * deleted) range, the other editor empty. JSON is a valid JavaScript object literal.
+         * The file pair whose left or right path is {@code path} — a repo1 path, or repo2's own path for a file only
+         * repo2 has (the page links its real path); the first without a path; -1 when none matches.
          */
-        private String oneSided(FileDiff file) {
-            boolean added = file.status().equals("ADDED");
-            String path = added ? file.right() : file.left();
-            String content = (added ? project.getFileContentsAfter() : project.getFileContentsBefore()).getOrDefault(path, "");
-            Map<String, Object> filled = Map.of("content", content, "ranges", content.isEmpty() ? List.of()
-                    : List.of(Map.of("from", 0, "to", content.length(), "index", 0,
-                    "kind", added ? "inserted" : "deleted", "tooltip", added ? "added file" : "deleted file")));
-            Map<String, Object> empty = Map.of("content", "", "ranges", List.of());
-            Map<String, Object> config = new LinkedHashMap<>();
-            config.put("moved", false);
-            config.put("id", file.index());
-            config.put("spv", false);
-            config.put("file", path);
-            config.put("left", added ? empty : filled);
-            config.put("lcid", "left-container-" + file.index());
-            config.put("right", added ? filled : empty);
-            config.put("rcid", "right-container-" + file.index());
-            config.put("mappings", List.of());
-            // "</" would end the inline <script>; MonacoCore escapes it the same way.
-            return json.writeValueAsString(config).replace("</", "<\\/");
-        }
-
-        /**
-         * MonacoCore's config shape for a non-Java pair: histogram line diff, removed lines marked {@code deleted}
-         * on the left, added lines {@code inserted} on the right. No mappings — there is no AST to link.
-         */
-        static String textConfig(FileDiff file, TextPair pair, JsonMapper json) {
-            String left = pair.leftText() == null ? "" : pair.leftText();
-            String right = pair.rightText() == null ? "" : pair.rightText();
-            RawText a = new RawText(left.getBytes(StandardCharsets.UTF_8));
-            RawText b = new RawText(right.getBytes(StandardCharsets.UTF_8));
-            int[] aStarts = lineStarts(left);
-            int[] bStarts = lineStarts(right);
-            List<Map<String, Object>> leftRanges = new ArrayList<>();
-            List<Map<String, Object>> rightRanges = new ArrayList<>();
-            int n = 0;
-            for (Edit e : new HistogramDiff().diff(RawTextComparator.DEFAULT, a, b)) {
-                if (e.getEndA() > e.getBeginA()) {
-                    leftRanges.add(range(aStarts, e.getBeginA(), e.getEndA(), n, "deleted", left.length()));
-                }
-                if (e.getEndB() > e.getBeginB()) {
-                    rightRanges.add(range(bStarts, e.getBeginB(), e.getEndB(), n, "inserted", right.length()));
-                }
-                n++;
-            }
-            Map<String, Object> config = new LinkedHashMap<>();
-            config.put("moved", false);
-            config.put("id", file.index());
-            config.put("spv", false);
-            config.put("file", file.right() != null ? file.right() : file.left());
-            config.put("left", Map.of("content", left, "ranges", leftRanges));
-            config.put("lcid", "left-container-" + file.index());
-            config.put("right", Map.of("content", right, "ranges", rightRanges));
-            config.put("rcid", "right-container-" + file.index());
-            config.put("mappings", List.of());
-            return json.writeValueAsString(config).replace("</", "<\\/");
-        }
-
-        /** Character offset of each line start (plus one past the end), in Java chars like Monaco counts. */
-        private static int[] lineStarts(String text) {
-            List<Integer> starts = new ArrayList<>();
-            starts.add(0);
-            for (int i = 0; i < text.length(); i++) {
-                if (text.charAt(i) == '\n') {
-                    starts.add(i + 1);
-                }
-            }
-            starts.add(text.length());
-            return starts.stream().mapToInt(Integer::intValue).toArray();
-        }
-
-        private static Map<String, Object> range(int[] starts, int fromLine, int toLine, int index, String kind, int length) {
-            int from = starts[Math.min(fromLine, starts.length - 1)];
-            int to = Math.min(starts[Math.min(toLine, starts.length - 1)], length);
-            return Map.of("from", from, "to", Math.max(from, to), "index", index, "kind", kind, "tooltip", kind + " lines");
-        }
-
-        public int refactoringCount() {
-            return refactorings.size();
-        }
-
-        /** The file pair whose left or right path is {@code path}; the first without a path; -1 when none matches. */
         public int indexOf(String path) {
             if (path == null) {
                 return 0;
             }
+            String mapped = repo2Path.apply(path);
             for (FileDiff f : files) {
-                if (path.equals(f.right()) || path.equals(f.left())) {
+                if (path.equals(f.right()) || path.equals(f.left()) || mapped.equals(f.right())) {
                     return f.index();
                 }
             }
             return -1;
         }
-
-        /** A JavaScript object literal for {@code mymonaco(...)} — RefactoringMiner's format, not JSON. */
-        public String config(int index) {
-            FileDiff file = files.get(index);
-            if (file.text()) {
-                return textConfig(file, texts.get(index), json);
-            }
-            if (!file.status().equals("MODIFIED")) {
-                return oneSided(file);
-            }
-            var contents = comparator.getFileContentsPair(index);
-            return new MonacoCore(comparator, comparator.getASTDiff(index), index, comparator.isMoveDiff(index),
-                    contents.first, contents.second, refactorings, Map.of()).makeDiffConfig();
-        }
     }
 
-    private static final int CACHE_SIZE = 8;
+    /** Never shown as text: the list skips them rather than open each file to find out. */
+    private static final Set<String> BINARY = Set.of("png", "jpg", "jpeg", "gif", "ico", "bmp", "webp", "jar", "class",
+            "zip", "gz", "tgz", "pdf", "woff", "woff2", "ttf", "eot", "otf", "xls", "xlsx", "doc", "docx", "ppt", "pptx",
+            "so", "dll", "dylib", "exe", "keystore", "jks", "p12");
+    private static final int SET_CACHE = 8;
+    private static final int FILE_CACHE = 64;
 
     private final MigrationRiskService analysis;
     private final MigrationRiskProperties properties;
     private final JsonMapper json;
-    /** Paging through files re-requests the same set; computing it again each time would redo the AST diff. */
-    private final Map<String, DiffSet> cache = Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
-        @Override
-        protected boolean removeEldestEntry(Map.Entry<String, DiffSet> eldest) {
-            return size() > CACHE_SIZE;
-        }
-    });
+    /** Paging through files re-requests the same set: the tree diff is not repeated. */
+    private final Map<String, DiffSet> sets = lru(SET_CACHE);
+    private final Map<String, Rendered> rendered = lru(FILE_CACHE);
+
+    public DiffViewService(MigrationRiskService analysis, MigrationRiskProperties properties, JsonMapper json) {
+        this.analysis = analysis;
+        this.properties = properties;
+        this.json = json;
+    }
+
+    private static <V> Map<String, V> lru(int size) {
+        return Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, V> eldest) {
+                return size() > size;
+            }
+        });
+    }
 
     /**
-     * The non-Java files that differ: repo1's file next to repo2's — the same path, else the converted one
-     * ({@code x.vm} -> {@code x.ftl}, by {@code extension-mappings}) or the nearest same-named file; a file only repo2
-     * has is shown on the right alone. Binary files have no text on either side and are left out.
+     * The file list, keyed by the inputs as given. Use commit ids (the analysis response has them) rather than
+     * branch names for anything that should not change under the reader; folders are re-read only on a cache miss.
      */
-    private List<TextPair> textPairs(MigrationRiskService.Trees trees) {
-        List<TextPair> pairs = new ArrayList<>();
-        for (ChangedFile f : trees.changes()) {
-            if (f.isJava() || f.change() == ChangedFile.Change.RENAMED) {
+    public DiffSet diff(Inputs in) {
+        String key = in.toString();
+        DiffSet cached = sets.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        long started = System.nanoTime();
+        DiffSet computed = analysis.withTrees(in, trees -> new DiffSet(files(trees), trees::repo2Path));
+        log.info("diff view: {} files listed in {} ms", computed.files().size(), (System.nanoTime() - started) / 1_000_000);
+        sets.put(key, computed);
+        return computed;
+    }
+
+    /**
+     * Every differing file once: repo1's file next to repo2's — the same path, else the converted one ({@code x.vm}
+     * -> {@code x.ftl}) or the most alike same-named file (a moved class); then repo2's Java files nobody was paired
+     * with; then the non-Java files. Files only moved, content identical, are not listed.
+     */
+    private List<FileDiff> files(Trees trees) {
+        List<FileDiff> list = new ArrayList<>();
+        Set<String> paired = new HashSet<>();
+        List<ChangedFile> changes = trees.changes().stream()
+                .filter(f -> f.change() != ChangedFile.Change.RENAMED && !binary(f.path())).toList();
+        for (ChangedFile f : changes) {
+            if (f.isJava() && f.newPath() != null) {
+                String right = f.oldPath() != null ? f.oldPath() : counterpart(trees.repo2(), f.newPath());
+                if (right != null) {
+                    paired.add(right);
+                }
+                list.add(new FileDiff(list.size(), f.newPath(), right, right != null && !right.equals(f.newPath()),
+                        right == null ? "DELETED" : "MODIFIED", false));
+            }
+        }
+        for (ChangedFile f : changes) {
+            if (f.isJava() && f.newPath() == null && !paired.contains(f.oldPath())) {
+                list.add(new FileDiff(list.size(), null, f.oldPath(), false, "ADDED", false));
+            }
+        }
+        for (ChangedFile f : changes) {
+            if (f.isJava()) {
                 continue;
             }
             if (f.newPath() == null) {
-                String there = trees.repo2().read(f.oldPath()).orElse(null);
-                if (there != null) {
-                    pairs.add(new TextPair(f.oldPath(), f.oldPath(), null, there));
-                }
+                list.add(new FileDiff(list.size(), null, f.oldPath(), false, "ADDED", true));
                 continue;
             }
-            String mine = trees.repo1().read(f.newPath()).orElse(null);
-            if (mine == null) {
-                continue;
-            }
-            String counterpart = f.oldPath() != null ? f.oldPath() : counterpart(trees.repo2(), f.newPath());
-            pairs.add(new TextPair(f.newPath(), counterpart != null ? counterpart : f.newPath(), mine,
-                    counterpart == null ? null : trees.repo2().read(counterpart).orElse(null)));
+            String right = f.oldPath() != null ? f.oldPath() : counterpart(trees.repo2(), f.newPath());
+            list.add(new FileDiff(list.size(), f.newPath(), right, false, right == null ? "DELETED" : "MODIFIED", true));
         }
-        return pairs;
+        return list;
     }
 
+    private static boolean binary(String path) {
+        int dot = path.lastIndexOf('.');
+        return dot > path.lastIndexOf('/') && BINARY.contains(path.substring(dot + 1).toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * repo2's file for a repo1 path it does not have: the converted name, else the same-named file sharing the
+     * longest path tail with it. Among several same-named files sharing nothing but the name
+     * ({@code ErrorCodeConstants.java} in 16 modules) there is no telling which one, so none.
+     */
     private String counterpart(SourceTree target, String path) {
         if (target.contentId(path).isPresent()) {
             return path;
@@ -264,10 +207,104 @@ public class DiffViewService {
             return name;
         }
         List<String> named = target.pathsByFileName().getOrDefault(name.substring(name.lastIndexOf('/') + 1), List.of());
-        return named.isEmpty() ? null : named.getFirst();
+        if (named.size() == 1) {
+            return named.getFirst();
+        }
+        String best = null;
+        int bestTail = 1;
+        boolean tie = false;
+        for (String candidate : named) {
+            int tail = commonTail(name, candidate);
+            if (tail > bestTail) {
+                best = candidate;
+                bestTail = tail;
+                tie = false;
+            } else if (tail == bestTail && best != null) {
+                tie = true;
+            }
+        }
+        return tie ? null : best;
     }
 
-    /** A file pair rendered on its own, outside the cached set. */
+    /** Path segments two paths share at their end ({@code a/x/Y.java}, {@code b/x/Y.java} -> 2). */
+    private static int commonTail(String a, String b) {
+        String[] x = a.split("/");
+        String[] y = b.split("/");
+        int n = 0;
+        while (n < x.length && n < y.length && x[x.length - 1 - n].equals(y[y.length - 1 - n])) {
+            n++;
+        }
+        return n;
+    }
+
+    /** One file of the set, rendered: RefactoringMiner on that Java pair alone, else a line diff. Cached. */
+    public Rendered render(Inputs in, DiffSet set, int index) {
+        FileDiff file = set.files().get(index);
+        String key = in + "#" + index + ":" + file.left() + ":" + file.right();
+        Rendered cached = rendered.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        Rendered computed = analysis.withSources(in, trees -> {
+            String left = file.left() == null ? null : trees.repo1().read(file.left()).orElse(null);
+            String right = file.right() == null ? null : trees.repo2().read(file.right()).orElse(null);
+            if (!file.text() && left != null && right != null) {
+                Rendered java = javaPair(file, left, right);
+                if (java != null) {
+                    return java;
+                }
+            }
+            return new Rendered(textConfig(file, new TextPair(file.left(), file.right(), left, right), json), null);
+        });
+        rendered.put(key, computed);
+        return computed;
+    }
+
+    /**
+     * RefactoringMiner's AST diff of one pair. A moved file is written at its own path first, so RefactoringMiner
+     * reports the move; when it does not pair the two (too different to be "the same class"), the right side is
+     * written at the left's path, which makes it compare them anyway. Null when it still yields no pair.
+     */
+    private Rendered javaPair(FileDiff file, String left, String right) {
+        long started = System.nanoTime();
+        List<String> rightPaths = file.left().equals(file.right()) ? List.of(file.left()) : List.of(file.right(), file.left());
+        for (String rightPath : rightPaths) {
+            Path workspace = properties.workDir().resolve("view-" + UUID.randomUUID());
+            try {
+                Path l = write(workspace.resolve("repo1"), file.left(), left);
+                Path r = write(workspace.resolve("repo2"), rightPath, right);
+                ProjectASTDiff project = new GitHistoryRefactoringMinerImpl().diffAtDirectories(l.toRealPath(), r.toRealPath());
+                DirComparator comparator = new DirComparator(project, diffs -> diffs);
+                if (comparator.getNumOfDiffs() == 0) {
+                    continue;
+                }
+                var contents = comparator.getFileContentsPair(0);
+                // the id only names the page's containers: the page's own file index
+                String config = new MonacoCore(comparator, comparator.getASTDiff(0), file.index(),
+                        comparator.isMoveDiff(0), contents.first, contents.second, project.getRefactorings(),
+                        Map.of()).makeDiffConfig();
+                log.info("diff view: {} -> {} ({} refactorings) in {} ms", file.left(), file.right(),
+                        project.getRefactorings().size(), (System.nanoTime() - started) / 1_000_000);
+                return new Rendered(config, project.getRefactorings().size());
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            } finally {
+                // ProjectASTDiff holds the file contents itself; the written copies are not needed any more
+                FileSystemUtils.deleteRecursively(workspace.toFile());
+            }
+        }
+        return null;
+    }
+
+    /** Writes {@code text} at {@code path} under {@code root}; returns {@code root}. */
+    private static Path write(Path root, String path, String text) throws IOException {
+        Path f = root.resolve(path);
+        Files.createDirectories(f.getParent());
+        Files.writeString(f, text);
+        return root;
+    }
+
+    /** A file pair rendered on its own, outside the set's numbering. */
     public record TextView(FileDiff file, String config) {
     }
 
@@ -277,52 +314,72 @@ public class DiffViewService {
      * RefactoringMiner, so it is not cached.
      */
     public TextView text(Inputs in, String headPath, String targetPath, int index) {
-        return analysis.withTrees(in, trees -> {
-            TextPair pair = new TextPair(headPath, targetPath, trees.repo1().read(headPath).orElse(null),
-                    trees.repo2().read(targetPath).orElse(null));
+        return analysis.withSources(in, trees -> {
+            // targetPath is repo2's own path (an item's target); repo2 may be read under repo1's names
+            String mapped = trees.repo2Path(targetPath);
+            TextPair pair = new TextPair(headPath, mapped, trees.repo1().read(headPath).orElse(null),
+                    trees.repo2().read(mapped).orElse(null));
             String status = pair.leftText() == null ? "ADDED" : pair.rightText() == null ? "DELETED" : "MODIFIED";
             FileDiff file = new FileDiff(index, pair.leftText() == null ? null : headPath,
-                    pair.rightText() == null ? null : targetPath, false, status, true);
-            return new TextView(file, DiffSet.textConfig(file, pair, json));
+                    pair.rightText() == null ? null : mapped, false, status, true);
+            return new TextView(file, textConfig(file, pair, json));
         });
-    }
-
-    public DiffViewService(MigrationRiskService analysis, MigrationRiskProperties properties, JsonMapper json) {
-        this.analysis = analysis;
-        this.properties = properties;
-        this.json = json;
     }
 
     /**
-     * Keyed by the inputs as given. Use commit ids (the analysis response has them) rather than branch names
-     * for anything that should not change under the reader; folders are re-read only on a cache miss.
+     * MonacoCore's config shape for a line diff: histogram diff, removed lines marked {@code deleted} on the left,
+     * added lines {@code inserted} on the right — a one-sided file is one whole range. No mappings: there is no AST
+     * to link.
      */
-    public DiffSet diff(Inputs in) {
-        String key = in.toString();
-        DiffSet cached = cache.get(key);
-        if (cached != null) {
-            return cached;
-        }
-        DiffSet computed = analysis.withTrees(in, trees -> {
-            Path workspace = properties.workDir().resolve("view-" + UUID.randomUUID());
-            try {
-                Exported exported = analysis.export(workspace, trees.repo1(), trees.repo2(), trees.changes(),
-                        new ArrayList<>());
-                long started = System.nanoTime();
-                ProjectASTDiff project = new GitHistoryRefactoringMinerImpl()
-                        .diffAtDirectories(exported.repo1().toRealPath(), exported.repo2().toRealPath());
-                DiffSet set = new DiffSet(new DirComparator(project, diffs -> diffs), project, textPairs(trees), json);
-                log.info("diff view: {} file pairs, {} refactorings in {} ms", set.files().size(),
-                        set.refactoringCount(), (System.nanoTime() - started) / 1_000_000);
-                return set;
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            } finally {
-                // ProjectASTDiff holds the file contents itself; the exported copies are not needed any more.
-                FileSystemUtils.deleteRecursively(workspace.toFile());
+    static String textConfig(FileDiff file, TextPair pair, JsonMapper json) {
+        String left = pair.leftText() == null ? "" : pair.leftText();
+        String right = pair.rightText() == null ? "" : pair.rightText();
+        RawText a = new RawText(left.getBytes(StandardCharsets.UTF_8));
+        RawText b = new RawText(right.getBytes(StandardCharsets.UTF_8));
+        int[] aStarts = lineStarts(left);
+        int[] bStarts = lineStarts(right);
+        List<Map<String, Object>> leftRanges = new ArrayList<>();
+        List<Map<String, Object>> rightRanges = new ArrayList<>();
+        int n = 0;
+        for (Edit e : new HistogramDiff().diff(RawTextComparator.DEFAULT, a, b)) {
+            if (e.getEndA() > e.getBeginA()) {
+                leftRanges.add(range(aStarts, e.getBeginA(), e.getEndA(), n, "deleted", left.length()));
             }
-        });
-        cache.put(key, computed);
-        return computed;
+            if (e.getEndB() > e.getBeginB()) {
+                rightRanges.add(range(bStarts, e.getBeginB(), e.getEndB(), n, "inserted", right.length()));
+            }
+            n++;
+        }
+        Map<String, Object> config = new LinkedHashMap<>();
+        config.put("moved", false);
+        config.put("id", file.index());
+        config.put("spv", false);
+        config.put("file", file.right() != null ? file.right() : file.left());
+        config.put("left", Map.of("content", left, "ranges", leftRanges));
+        config.put("lcid", "left-container-" + file.index());
+        config.put("right", Map.of("content", right, "ranges", rightRanges));
+        config.put("rcid", "right-container-" + file.index());
+        config.put("mappings", List.of());
+        // "</" would end the inline <script>; MonacoCore escapes it the same way
+        return json.writeValueAsString(config).replace("</", "<\\/");
+    }
+
+    /** Character offset of each line start (plus one past the end), in Java chars like Monaco counts. */
+    private static int[] lineStarts(String text) {
+        List<Integer> starts = new ArrayList<>();
+        starts.add(0);
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) == '\n') {
+                starts.add(i + 1);
+            }
+        }
+        starts.add(text.length());
+        return starts.stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    private static Map<String, Object> range(int[] starts, int fromLine, int toLine, int index, String kind, int length) {
+        int from = starts[Math.min(fromLine, starts.length - 1)];
+        int to = Math.min(starts[Math.min(toLine, starts.length - 1)], length);
+        return Map.of("from", from, "to", Math.max(from, to), "index", index, "kind", kind, "tooltip", kind + " lines");
     }
 }

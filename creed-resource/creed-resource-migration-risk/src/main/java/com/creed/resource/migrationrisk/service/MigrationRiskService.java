@@ -8,6 +8,7 @@ import com.creed.resource.migrationrisk.api.dto.AnalysisResponse.CommitView;
 import com.creed.resource.migrationrisk.api.dto.AnalysisResponse.Counts;
 import com.creed.resource.migrationrisk.api.dto.AnalysisResponse.Source;
 import com.creed.resource.migrationrisk.config.MigrationRiskProperties;
+import com.creed.resource.migrationrisk.domain.CodeLocation;
 import com.creed.resource.migrationrisk.domain.DetectedRefactoring;
 import com.creed.resource.migrationrisk.domain.Location;
 import com.creed.resource.migrationrisk.domain.RiskCategory;
@@ -18,7 +19,9 @@ import com.creed.resource.migrationrisk.git.GitRepositories;
 import com.creed.resource.migrationrisk.git.GitRepositories.Snapshot;
 import com.creed.resource.migrationrisk.source.DirectoryTree;
 import com.creed.resource.migrationrisk.source.GitTree;
+import com.creed.resource.migrationrisk.source.MappedTree;
 import com.creed.resource.migrationrisk.source.MergedTree;
+import com.creed.resource.migrationrisk.source.RenameMapping;
 import com.creed.resource.migrationrisk.source.SourceTree;
 import com.creed.resource.migrationrisk.source.TreeDiff;
 import lombok.extern.slf4j.Slf4j;
@@ -154,6 +157,18 @@ public class MigrationRiskService {
     }
 
     public <T> T withTrees(Inputs in, Progress progress, Function<Trees, T> work) {
+        return open(in, progress, true, work);
+    }
+
+    /**
+     * The same opened versions (repo2 under repo1's names when it renamed), without comparing them: {@code changes}
+     * is empty. For reading a file or two — the diff view's one pair — without a whole-tree diff each time.
+     */
+    public <T> T withSources(Inputs in, Function<Trees, T> work) {
+        return open(in, Progress.NONE, false, work);
+    }
+
+    private <T> T open(Inputs in, Progress progress, boolean diff, Function<Trees, T> work) {
         List<String> warnings = new ArrayList<>();
         progress.stage(Progress.Stage.RESOLVE, in.mode() == Inputs.Mode.DIRECTORY ? "reading the folders"
                 : "opening repo1 and repo2, resolving revisions");
@@ -165,14 +180,15 @@ public class MigrationRiskService {
             Path repo2bDir = in.repo2bPath() == null ? null : guard.check(in.repo2bPath(), "repo2bPath");
             Set<String> excludes = Set.copyOf(properties.directoryExcludes());
             DirectoryTree repo1 = new DirectoryTree(repo1Dir, excludes);
-            SourceTree repo2 = target(new DirectoryTree(repo2Dir, excludes),
-                    repo2bDir == null ? null : new DirectoryTree(repo2bDir, excludes), warnings);
+            SourceTree repo2 = renamed(repo1, target(new DirectoryTree(repo2Dir, excludes),
+                    repo2bDir == null ? null : new DirectoryTree(repo2bDir, excludes), warnings), warnings);
             if (repo1Dir.equals(repo2Dir)) {
                 warnings.add("repo1 and repo2 are the same folder: there is nothing to compare");
             }
             Source source = new Source("DIRECTORY", repo1Dir.toString(), repo2Dir.toString(), null, null,
                     repo2bDir == null ? null : repo2bDir.toString(), null, in.skipTests());
-            return work.apply(new Trees(repo1, repo2, changes(in, repo1, repo2, progress, warnings), warnings, source));
+            return work.apply(new Trees(repo1, repo2, diff ? changes(in, repo1, repo2, progress, warnings) : List.of(),
+                    warnings, source));
         }
         log.info("analysis (git): repo1={} head={} | repo2={} head={}{}{}", in.repo1Path(), in.repo1Head(),
                 in.repo2Path(), in.repo2Head(),
@@ -194,9 +210,10 @@ public class MigrationRiskService {
                     repo2bDir == null ? null : locator.display(in.repo2bPath(), repo2bDir),
                     targetB == null ? null : commit(in.repo2bHead(), targetB.commit()), in.skipTests());
             SourceTree repo1Tree = new GitTree(head);
-            SourceTree repo2Tree = target(new GitTree(target), targetB == null ? null : new GitTree(targetB), warnings);
-            return work.apply(new Trees(repo1Tree, repo2Tree, changes(in, repo1Tree, repo2Tree, progress, warnings),
-                    warnings, source));
+            SourceTree repo2Tree = renamed(repo1Tree, target(new GitTree(target),
+                    targetB == null ? null : new GitTree(targetB), warnings), warnings);
+            return work.apply(new Trees(repo1Tree, repo2Tree,
+                    diff ? changes(in, repo1Tree, repo2Tree, progress, warnings) : List.of(), warnings, source));
         }
     }
 
@@ -224,6 +241,24 @@ public class MigrationRiskService {
         log.info("repo2 = repo2A ({} files) + repo2B ({} files), {} paths in both", repo2.paths().size(),
                 repo2b.paths().size(), merged.collisions().size());
         return merged;
+    }
+
+    /**
+     * repo2 under repo1's names when repo2 renamed packages / module directories wholesale ({@link RenameMapping}):
+     * without it nothing pairs by path or class name, and RefactoringMiner gets the whole project. Unchanged when
+     * there is no such rename — the usual case costs a file-name index.
+     */
+    private static SourceTree renamed(SourceTree repo1, SourceTree repo2, List<String> warnings) {
+        long started = System.nanoTime();
+        RenameMapping mapping = RenameMapping.infer(repo1, repo2);
+        if (mapping.isEmpty()) {
+            return repo2;
+        }
+        MappedTree mapped = new MappedTree(repo2, mapping).prefetch();
+        warnings.add(mapping.describe());
+        log.info("{} ({} package / {} directory rules, {} ms)", mapping.describe(), mapping.packages().size(),
+                mapping.directories().size(), (System.nanoTime() - started) / 1_000_000);
+        return mapped;
     }
 
     /** Test code out of the change set — and with it out of RefactoringMiner's input, which is most of the time. */
@@ -267,6 +302,16 @@ public class MigrationRiskService {
     /** The opened versions and the files that differ between them. */
     public record Trees(SourceTree repo1, SourceTree repo2, List<ChangedFile> changes, List<String> warnings,
                         Source source) {
+
+        /** repo2's own path for a path of {@link #repo2()} (which may be read under repo1's names). */
+        public String realRepo2Path(String path) {
+            return repo2 instanceof MappedTree m ? m.realPath(path) : path;
+        }
+
+        /** The inverse: one of repo2's own paths (a target shown on the page) as {@link #repo2()} names it. */
+        public String repo2Path(String realPath) {
+            return repo2 instanceof MappedTree m ? m.mappedPath(realPath) : realPath;
+        }
     }
 
     private AnalysisResponse run(Trees trees, long started, Progress progress) {
@@ -327,8 +372,9 @@ public class MigrationRiskService {
         log.info("{} vs {}: {} differing files, {} refactorings, {} items in {} ms",
                 Path.of(source.repo1Path()).getFileName(), Path.of(source.repo2Path()).getFileName(), changes.size(),
                 refactorings.refactorings().size(), items.size(), millis);
-        return new AnalysisResponse(null, null, source, counts(items), items, refactorings.refactorings(),
-                changes.stream().map(this::view).toList(), warnings, millis, Instant.now(clock));
+        return new AnalysisResponse(null, null, source, counts(items), items,
+                refactorings.refactorings().stream().map(r -> realAfter(r, trees)).toList(),
+                changes.stream().map(f -> view(f, trees)).toList(), warnings, millis, Instant.now(clock));
     }
 
     /**
@@ -391,7 +437,12 @@ public class MigrationRiskService {
         CodeTags tags = new CodeTags(paths);
         return items.stream().map(i -> {
             Location t = i.target();
-            if (t != null && repo2 instanceof MergedTree merged) {
+            SourceTree own = repo2;
+            if (t != null && repo2 instanceof MappedTree mapped) {
+                t = new Location(mapped.realPath(t.path()), t.line(), t.element(), t.repo());
+                own = mapped.real();
+            }
+            if (t != null && own instanceof MergedTree merged) {
                 t = t.inRepo(merged.origin(t.path()).orElse(null));
             }
             return i.tagged(tags.module(i.path()), CodeTags.isTest(i.path()), t);
@@ -407,9 +458,23 @@ public class MigrationRiskService {
             return List.of();
         }
         progress.stage(Progress.Stage.EXPORT, "exporting " + java + " differing Java files and their repo2 candidates");
-        Exported exported = export(workspace, repo1, repo2, changes, extraRepo2, warnings);
-        progress.stage(Progress.Stage.REFACTORINGS, "RefactoringMiner: repo1 -> repo2 (" + java + " files)");
-        return detector.detect("repo1 -> repo2", exported.repo1(), exported.repo2());
+        Selection all = select(repo2, changes, extraRepo2, warnings);
+        List<RefactoringChunks.Chunk> chunks = RefactoringChunks.split(all.repo1(), all.repo2(), repo2.pathsByFileName(),
+                properties.maxCandidatesPerName(), properties.refactorings().chunkFiles());
+        if (chunks.size() == 1) {
+            Exported exported = write(workspace, repo1, repo2, all);
+            progress.stage(Progress.Stage.REFACTORINGS, "RefactoringMiner: repo1 -> repo2 (" + java + " files)");
+            return detector.detect("repo1 -> repo2", exported.repo1(), exported.repo2());
+        }
+        List<Exported> dirs = new ArrayList<>();
+        for (int i = 0; i < chunks.size(); i++) {
+            dirs.add(write(workspace.resolve("c" + i), repo1, repo2,
+                    new Selection(chunks.get(i).repo1(), chunks.get(i).repo2())));
+        }
+        progress.stage(Progress.Stage.REFACTORINGS, "RefactoringMiner: repo1 -> repo2 (" + java + " files in "
+                + chunks.size() + " module chunks, " + Math.min(chunks.size(), properties.refactorings().threads())
+                + " at a time)");
+        return RefactoringChunks.run(detector, chunks, dirs, properties.refactorings().threads(), progress, warnings);
     }
 
     /** The two comparison directories under one workspace. */
@@ -417,17 +482,15 @@ public class MigrationRiskService {
     }
 
     /**
-     * Writes what RefactoringMiner compares: repo1's version of every differing Java file, and repo2's — the same
-     * path, a file only repo2 has, and repo2 files with the same name as a repo1 one (to catch moved classes).
+     * The paths RefactoringMiner compares, before they are written anywhere: repo1's version of every differing Java
+     * file, and repo2's — the same path, a file only repo2 has, repo2 files with the same name as a repo1 one (to
+     * catch moved classes), and {@code extraRepo2} (an ignored file's repo2 side, as a move target).
      */
-    public Exported export(Path workspace, SourceTree repo1, SourceTree repo2, List<ChangedFile> changes,
-                           List<String> warnings) {
-        return export(workspace, repo1, repo2, changes, List.of(), warnings);
+    record Selection(Set<String> repo1, Set<String> repo2) {
     }
 
-    /** {@code extraRepo2}: repo2 paths to export on top, without their repo1 side (an ignored file's). */
-    private Exported export(Path workspace, SourceTree repo1, SourceTree repo2, List<ChangedFile> changes,
-                            List<String> extraRepo2, List<String> warnings) {
+    private Selection select(SourceTree repo2, List<ChangedFile> changes, List<String> extraRepo2,
+                             List<String> warnings) {
         Map<String, List<String>> repo2ByName = repo2.pathsByFileName();
         Set<String> repo1Paths = new LinkedHashSet<>();
         Set<String> repo2Paths = new LinkedHashSet<>(extraRepo2);
@@ -447,11 +510,15 @@ public class MigrationRiskService {
             }
             sameName.stream().limit(properties.maxCandidatesPerName()).forEach(repo2Paths::add);
         }
+        return new Selection(repo1Paths, repo2Paths);
+    }
+
+    private static Exported write(Path workspace, SourceTree repo1, SourceTree repo2, Selection selection) {
         Path left = mkdirs(workspace.resolve("repo1"));
         Path right = mkdirs(workspace.resolve("repo2"));
-        repo1.export(repo1Paths, left);
-        repo2.export(repo2Paths, right);
-        log.info("exported {} repo1 / {} repo2 paths to {}", repo1Paths.size(), repo2Paths.size(), workspace);
+        repo1.export(selection.repo1(), left);
+        repo2.export(selection.repo2(), right);
+        log.info("exported {} repo1 / {} repo2 paths to {}", selection.repo1().size(), selection.repo2().size(), workspace);
         return new Exported(left, right);
     }
 
@@ -475,10 +542,21 @@ public class MigrationRiskService {
                 c.getAuthorIdent().getName(), Instant.ofEpochSecond(c.getCommitTime()));
     }
 
-    private ChangedFileView view(ChangedFile f) {
+    private ChangedFileView view(ChangedFile f, Trees trees) {
         String kind = f.isJava() ? "JAVA" : ConfigDiff.isPom(f.path()) ? "POM"
                 : configAnalyzer.handles(f.path()) ? "CONFIG" : "OTHER";
-        return new ChangedFileView(f.change().name(), f.oldPath(), f.newPath(), kind, f.addedLines().size());
+        return new ChangedFileView(f.change().name(), trees.realRepo2Path(f.oldPath()), f.newPath(), kind,
+                f.addedLines().size());
+    }
+
+    /** RefactoringMiner's "after" side is repo2 as exported — under repo1's names when repo2 renamed. */
+    private static DetectedRefactoring realAfter(DetectedRefactoring r, Trees trees) {
+        if (!(trees.repo2() instanceof MappedTree)) {
+            return r;
+        }
+        return new DetectedRefactoring(r.type(), r.description(), r.structural(), r.before(), r.after().stream()
+                .map(c -> new CodeLocation(trees.realRepo2Path(c.path()), c.startLine(), c.endLine(), c.kind(), c.element()))
+                .toList());
     }
 
     private static Path mkdirs(Path dir) {
