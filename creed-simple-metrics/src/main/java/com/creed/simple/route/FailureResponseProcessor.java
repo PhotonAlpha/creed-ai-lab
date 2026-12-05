@@ -40,6 +40,9 @@ public class FailureResponseProcessor implements Processor {
         failure.put("downstreamStatus", downstreamStatus);
         failure.put("errors", aggregate != null ? aggregate.getOrDefault("errors", List.of()) : List.of());
 
+        // the branches' errors are the only record of why: a transport failure (TLS handshake refused, connection
+        // refused, timeout) was caught in RemoteClusterProcessor and never reached any error handler
+        log.warn("fulfillment failed -> {} (downstreamStatus={}): {}", responseCode, downstreamStatus, failure.get("errors"));
         exchange.getMessage().setBody(failure);
         exchange.getMessage().setHeader(Exchange.HTTP_RESPONSE_CODE, responseCode);
     }

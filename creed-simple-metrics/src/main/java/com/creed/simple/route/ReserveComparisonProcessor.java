@@ -111,7 +111,10 @@ public class ReserveComparisonProcessor {
             downstreamBody = String.valueOf(ex);
             responseCode = 502;
         }
-        log.warn("reserve via {} failed: downstream status={} -> {}", clientOf(exchange), downstreamStatus, responseCode);
+        // the exception itself, not just the status: a transport failure (TLS handshake refused, connection refused,
+        // timeout) has no status - 0 here - and its cause would otherwise only be in the response body
+        log.warn("reserve via {} failed: downstream status={} -> {}: {}", clientOf(exchange), downstreamStatus,
+                responseCode, String.valueOf(ex));
         exchange.getMessage().setHeader(Exchange.HTTP_RESPONSE_CODE, responseCode);
         exchange.getMessage().setBody(envelope(exchange, downstreamStatus, downstreamBody));
     }
