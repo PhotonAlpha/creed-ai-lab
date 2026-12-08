@@ -9,7 +9,7 @@
 | 层次 | 机制 | 类 / 配置 | 输出 |
 |---|---|---|---|
 | REST 请求整体(入站一次) | `SynchronizationAdapter` + `RoutePolicyFactory` | `RestApiAuditSynchronization` / `RestApiAuditRoutePolicyFactory` | 业务日志一行 `CAMEL-AUDIT GET /camel/api/x status=200 in 27ms` |
-| 每次发送(route 内每个 `<to>`、multicast/wireTap 分支、ProducerTemplate) | `EventNotifier`(`ExchangeSentEvent`) | `CamelSendTimingEventNotifier` | `METRICS` 具名 logger → `*-metrics.log` 单行 key=value |
+| 每次出站 HTTPS 调用(route 内每个 `<to>`/`<toD>`、multicast/wireTap 分支、ProducerTemplate;只算目标是 `https` 的 camel-http 端点,含 `catalog-bulk:https://…`) | `EventNotifier`(`ExchangeSentEvent`) | `CamelSendTimingEventNotifier` | `METRICS` 具名 logger → `*-metrics.log` 单行 key=value |
 | 每次 HTTP 网络往返(下游实例级) | hc5 `ExecChainHandler` ×3 | `LogbookHttpExecHandler`(完整审计)+ `ObservationExecChainHandler`(指标/trace)+ `CamelLoadBalancerAuditExecHandler`(LB 实例一行) | Logbook 审计块 + `httpcomponents.httpclient.request` timer + `LB resolved -> instance=...` |
 
 三层的信息不重叠:整体耗时(第 1 层)⊃ 各分支耗时(第 2 层,URI 还是 `catalog-resource` 逻辑名)
@@ -23,6 +23,9 @@
 **别改成 `EventNotifier` 监听 `ExchangeCompletedEvent`**:每个 UoW 结束都发 —— multicast 每个分支(from-endpoint
 同样是 `servlet:`,一次 `/api/aggregate` 实测 4 个事件)、每个 ProducerTemplate exchange 都算;第 2 层的
 `ExchangeSentEvent` 也不行,它按「发送」计,`direct:` 之外每个 `<to>` 一条。
+反过来,**统计出站 HTTPS 调用也只能用 `ExchangeSentEvent`,不能用 `ExchangeCompletedEvent`**:route 里的
+`<to uri="https://…">` 不新建 exchange,也就没有自己的 Completed 事件(`/api/catalog` 实测:一次 HTTPS 调用,一个
+Completed,from 是 `servlet:`);只有 ProducerTemplate 的 exchange 会以 `https://…` 为 from 完成。
 
 ## 拦截点选型:为什么是这三种
 

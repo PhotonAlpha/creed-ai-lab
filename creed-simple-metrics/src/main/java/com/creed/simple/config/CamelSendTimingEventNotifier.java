@@ -1,6 +1,8 @@
 package com.creed.simple.config;
 
+import org.apache.camel.Endpoint;
 import org.apache.camel.Exchange;
+import org.apache.camel.http.common.HttpCommonEndpoint;
 import org.apache.camel.spi.CamelEvent;
 import org.apache.camel.support.EventNotifierSupport;
 import org.apache.camel.util.URISupport;
@@ -9,10 +11,16 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * Times every endpoint send in the context — each {@code <to>} in a route, wireTap/multicast branches
- * and ProducerTemplate sends — via {@link CamelEvent.ExchangeSentEvent}, whose {@code timeTaken} is
- * measured by Camel around the producer call. {@code direct:} hops are skipped: they are in-JVM route
- * glue whose time is already contained in the outer send.
+ * Times every outbound HTTPS call in the context — each {@code <to>}/{@code <toD>} in a route, wireTap/multicast
+ * branches and ProducerTemplate sends — via {@link CamelEvent.ExchangeSentEvent}, whose {@code timeTaken} is
+ * measured by Camel around the producer call. Only camel-http endpoints whose target URI is {@code https}, judged on
+ * the endpoint, not its string: a named pool component's URI is {@code catalog-bulk:https://...}. Everything else
+ * ({@code direct:}, {@code bean:}, {@code freemarker:}, ...) is in-JVM glue whose time sits inside an outer call.
+ *
+ * <p><b>ExchangeSentEvent, not ExchangeCompletedEvent</b> (measured 2026-12-08): a {@code <to uri="https://...">} in a
+ * route creates no exchange of its own, so it never completes on its own - {@code /api/catalog}'s HTTPS call produced
+ * one Completed event, from {@code servlet:}. Completed fires per exchange (the request, each multicast / wireTap copy,
+ * each ProducerTemplate exchange); Sent fires once per send.
  *
  * <p>Just a {@code @Component}: the classic {@code <camelContext>} factory bean discovers every
  * {@code EventNotifier} bean in the Spring registry and adds it to the management strategy.
@@ -40,10 +48,10 @@ public class CamelSendTimingEventNotifier extends EventNotifierSupport {
     @Override
     public void notify(CamelEvent event) {
         CamelEvent.ExchangeSentEvent sent = (CamelEvent.ExchangeSentEvent) event;
-        String uri = sent.getEndpoint().getEndpointUri();
-        if (uri.startsWith("direct:")) {
+        if (!isHttps(sent.getEndpoint())) {
             return;
         }
+        String uri = sent.getEndpoint().getEndpointUri();
         Exchange exchange = sent.getExchange();
         Integer status = exchange.getMessage().getHeader(Exchange.HTTP_RESPONSE_CODE, Integer.class);
         METRICS.info("camel-send endpoint={} status={} timeMs={} failed={} fromRoute={} exchangeId={}",
@@ -53,5 +61,12 @@ public class CamelSendTimingEventNotifier extends EventNotifierSupport {
                 exchange.isFailed(),
                 exchange.getFromRouteId(),
                 exchange.getExchangeId());
+    }
+
+    /** A camel-http endpoint ({@code http}/{@code https} or a named pool component) whose target is https. */
+    static boolean isHttps(Endpoint endpoint) {
+        return endpoint instanceof HttpCommonEndpoint http
+                && http.getHttpUri() != null
+                && "https".equalsIgnoreCase(http.getHttpUri().getScheme());
     }
 }

@@ -188,7 +188,7 @@ pitfalls, hc5 entity-is-a-one-shot-stream lesson). Summary:
 | Layer | Mechanism | Class | Output |
 |---|---|---|---|
 | REST request overall | `SynchronizationAdapter` + `RoutePolicyFactory` | `RestApiAuditRoutePolicyFactory`/`RestApiAuditSynchronization` — attaches once per inbound `servlet:` exchange (idempotent via exchange property), captures method/URI *before* `fetch-*` routes strip `CamelHttp*` headers | `CAMEL-AUDIT GET /camel/api/x status=200 in 27ms` |
-| Every send (`<to>`, multicast/wireTap branch, ProducerTemplate) | `EventNotifier` on `ExchangeSentEvent` | `CamelSendTimingEventNotifier` — skips `direct:` (in-JVM glue, already counted in the outer send) | `*-metrics.log` single-line `camel-send endpoint=... timeMs=...` |
+| Every outbound HTTPS call (`<to>`/`<toD>`, multicast/wireTap branch, ProducerTemplate) | `EventNotifier` on `ExchangeSentEvent` | `CamelSendTimingEventNotifier` — only camel-http endpoints whose target is `https` (`isHttps`: `HttpCommonEndpoint` + URI scheme, so `catalog-bulk:https://` counts); `direct:`/`bean:`/`freemarker:` glue is skipped. NOT `ExchangeCompletedEvent`: a route `<to https>` has no exchange of its own | `*-metrics.log` single-line `camel-send endpoint=... timeMs=...` |
 | Every HTTP network round-trip | hc5 `ExecChainHandler` ×3 via `CamelHttpComponents.configure` | `LogbookHttpExecHandler` (full audit, outermost) → `ObservationExecChainHandler` (Micrometer timer + trace propagation) → `CamelLoadBalancerAuditExecHandler` (innermost — logs the LB-resolved instance, the one thing Logbook/Observation can't see) | Logbook block + `httpcomponents.httpclient.request` + `LB resolved -> instance=...` |
 
 ### The original REST request in every processor (`config/OriginalRequestRoutePolicyFactory`)
