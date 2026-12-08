@@ -245,6 +245,11 @@ it (its `logbook.predicate.*` only has path/method fields). Two extension beans 
   `creed.logbook.response-body-skip-paths` = audited (request + headers + body, response status + headers), response
   body never buffered (decided in `ContentAwareBodyStrategy.process` from the request path). Both match the DOWNSTREAM
   path: `logbook.filter.enabled: off`, Logbook audits only outbound hc5 calls here.
+- **Inbound `LogbookFilter` order** (2026-12-08, measured with a thread dump): Logbook pins `logbookFilter` at
+  LOWEST_PRECEDENCE with no property. `LogbookServletFilterConfiguration` (only with `logbook.filter.enabled=true`)
+  replaces it by bean name, with `creed.logbook.filter.order` (default 2 = right after `TracingFilter` @Order(1), so the
+  line has the traceId) and `creed.logbook.filter.url-patterns`. `/actuator/mappings` lists filters UNORDERED, so read
+  the order from a thread dump of an in-flight request.
 
 Output goes to a dedicated `${appName}-logbook.log` behind an `AsyncAppender` (`neverBlock=true`,
 `discardingThreshold=0`) so audit I/O never blocks the synchronous hc5 call thread. Full knob list,

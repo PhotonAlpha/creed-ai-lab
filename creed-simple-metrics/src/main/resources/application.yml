@@ -157,7 +157,7 @@ logbook:
                               # WRITTEN content — the body is still fully buffered in memory up to that
                               # point (see creed.logbook.body-on-error below for the real fix)
   filter:
-    enabled: off
+    enabled: off              # on: LogbookServletFilterConfiguration registers it, order/paths via creed.logbook.filter.*
 
 # TomcatHttpsConfiguration (creed.https.enabled=true by default) wires the embedded
 # HTTPS listener to the SSL bundle named by `creed.https.bundle`. Outside the `cloud`
@@ -291,6 +291,12 @@ creed:
     # request path - Logbook audits only outbound hc5 calls here (logbook.filter.enabled: off; inbound is
     # AuditLoggingFilter): /api/catalog/** for fetch-catalog, /simple/mock/remote/** for the tutorial's fx-rate call.
     response-body-skip-paths: ${CREED_LOGBOOK_RESPONSE_BODY_SKIP_PATHS:}
+    # Inbound servlet filter (only with logbook.filter.enabled: true). Logbook itself pins it at LOWEST_PRECEDENCE with
+    # no property; LogbookServletFilterConfiguration overrides the registration. 2 = right after TracingFilter (@Order(1),
+    # traceId in MDC) and after the cookie/header whitelists (MIN+10/+11) - see that class for the measured chain.
+    filter:
+      order: ${CREED_LOGBOOK_FILTER_ORDER:2}
+      url-patterns: ${CREED_LOGBOOK_FILTER_URL_PATTERNS:/*}
     # Content-Type allow-list, applied in BOTH directions (case-insensitive prefix match, so
     # "application/json;charset=UTF-8" matches "application/json"):
     #   - request  side (requestCondition bean): a non-matching request with a body drops the WHOLE

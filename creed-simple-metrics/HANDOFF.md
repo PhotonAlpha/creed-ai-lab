@@ -26,7 +26,8 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   (`spring-boot-micrometer-tracing-brave` - it was `noopTracer`); `creed.logbook.response-body-skip-paths` = audit a
   call without its response body (`skip-paths` drops the whole audit); outbound Logbook moved from an outermost exec
   handler to protocol interceptors (`LogbookInterceptors`) so the request half shows `Host`/`Content-Length`/
-  `User-Agent` - now one block per attempt, and no block for calls that never got a connection.
+  `User-Agent` - now one block per attempt, and no block for calls that never got a connection. Inbound `logbookFilter`
+  order is now configurable (`creed.logbook.filter.order`, default 2 = after `TracingFilter`; still off by default).
 - 2026-12-01: **camel-http pools are Spring beans, shared with a transitional RestTemplate** (asked for; replaces the
   2026-11-27 "registrar for everything, component owns its pool" design). `CamelConfig.ManualHttpComponents` hand-writes
   three beans per component: a `ManagedHttpClientPool` (`camelHttpClientPool` / `catalogBulkClientPool`: mTLS pool, idle
