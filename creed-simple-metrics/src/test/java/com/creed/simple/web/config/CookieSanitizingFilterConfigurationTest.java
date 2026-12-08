@@ -1,7 +1,7 @@
 package com.creed.simple.web.config;
 
+import com.creed.simple.web.filter.CookieBlacklist;
 import com.creed.simple.web.filter.CookieSanitizingFilter;
-import com.creed.simple.web.filter.CookieWhitelist;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -19,14 +19,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class CookieSanitizingFilterConfigurationTest {
 
-    private static final CookieWhitelistProperties DEFAULTS =
-            new CookieWhitelistProperties(false, List.of(), true, true, List.of("/"), List.of());
+    private static final CookieBlacklistProperties DEFAULTS =
+            new CookieBlacklistProperties(false, List.of(), true, true, List.of("/"), List.of(), 10, 30, 5);
 
     private final CookieSanitizingFilterConfiguration config = new CookieSanitizingFilterConfiguration();
 
     @Test
     void registersSanitizerScopedToCamelJustInsideTheAuditFilter() {
-        FilterRegistrationBean<CookieSanitizingFilter> registration = config.cookieSanitizingFilter(DEFAULTS);
+        FilterRegistrationBean<CookieSanitizingFilter> registration = config.cookieSanitizingFilter(DEFAULTS, "/simple");
 
         assertThat(registration.getFilter()).isInstanceOf(CookieSanitizingFilter.class);
         assertThat(registration.getUrlPatterns()).containsExactly("/camel/*");
@@ -36,40 +36,55 @@ class CookieSanitizingFilterConfigurationTest {
     @Test
     void sanitizerRunsInsideTheAuditFilter() {
         int auditOrder = new AuditLoggingFilterConfiguration().auditLoggingFilter().getOrder();
-        int sanitizerOrder = config.cookieSanitizingFilter(DEFAULTS).getOrder();
+        int sanitizerOrder = config.cookieSanitizingFilter(DEFAULTS, "/simple").getOrder();
         assertThat(sanitizerOrder).isGreaterThan(auditOrder);
     }
 
     @Test
-    void whitelistIsOffUnlessConfigured() {
+    void blacklistIsOffUnlessConfigured() {
         new ApplicationContextRunner()
                 .withUserConfiguration(CookieSanitizingFilterConfiguration.class)
                 .run(context -> {
-                    CookieWhitelist whitelist = filter(context).whitelist();
-                    assertThat(whitelist.enabled()).isFalse();
-                    assertThat(whitelist.allows("anything")).isTrue();
+                    CookieBlacklist blacklist = filter(context).blacklist();
+                    assertThat(blacklist.enabled()).isFalse();
+                    assertThat(blacklist.blocks("anything")).isFalse();
+                    assertThat(blacklist.maxExpiriesPerResponse()).isEqualTo(CookieBlacklist.DEFAULT_MAX_EXPIRIES);
+                    assertThat(blacklist.maxResponseHeaders()).isEqualTo(30);
                 });
     }
 
     @Test
-    void bindsTheWhitelistBlock() {
+    void bindsTheBlacklistBlock() {
         new ApplicationContextRunner()
                 .withUserConfiguration(CookieSanitizingFilterConfiguration.class)
-                .withPropertyValues("creed.cookie-whitelist.enabled=true",
-                        "creed.cookie-whitelist.names=JSESSIONID,stickyId,_splunk_rum_*",
-                        "creed.cookie-whitelist.expire-domains=.example.com")
+                .withPropertyValues("creed.cookie-blacklist.enabled=true",
+                        "creed.cookie-blacklist.names=tracking,_ga*",
+                        "creed.cookie-blacklist.expire-domains=.example.com",
+                        "creed.cookie-blacklist.max-expiries-per-response=6",
+                        "creed.cookie-blacklist.max-response-headers=40")
                 .run(context -> {
-                    CookieWhitelist whitelist = filter(context).whitelist();
-                    assertThat(whitelist.enabled()).isTrue();
-                    assertThat(whitelist.names()).containsExactly("JSESSIONID", "stickyId", "_splunk_rum_*");
-                    assertThat(whitelist.allows("_splunk_rum_sid")).isTrue();
-                    assertThat(whitelist.allows("tracking")).isFalse();
-                    assertThat(whitelist.ignoreCase()).as("default").isTrue();
-                    assertThat(whitelist.allows("STICKYID")).as("so any case matches").isTrue();
-                    assertThat(whitelist.expireInBrowser()).as("default").isTrue();
-                    assertThat(whitelist.expirePaths()).as("default").containsExactly("/");
-                    assertThat(whitelist.expireDomains()).containsExactly(".example.com");
+                    CookieBlacklist blacklist = filter(context).blacklist();
+                    assertThat(blacklist.enabled()).isTrue();
+                    assertThat(blacklist.names()).containsExactly("tracking", "_ga*");
+                    assertThat(blacklist.blocks("_ga_X1")).isTrue();
+                    assertThat(blacklist.blocks("stickyId")).isFalse();
+                    assertThat(blacklist.ignoreCase()).as("default").isTrue();
+                    assertThat(blacklist.blocks("TRACKING")).as("so any case matches").isTrue();
+                    assertThat(blacklist.expireInBrowser()).as("default").isTrue();
+                    assertThat(blacklist.expirePaths()).as("default").containsExactly("/");
+                    assertThat(blacklist.expireDomains()).containsExactly(".example.com");
+                    assertThat(blacklist.maxExpiriesPerResponse()).isEqualTo(6);
+                    assertThat(blacklist.maxResponseHeaders()).isEqualTo(40);
+                    assertThat(blacklist.reservedHeaders()).as("default").isEqualTo(5);
                 });
+    }
+
+    @Test
+    void oneCookieCostsAHeaderPerPathAndDomain() {
+        CookieSanitizingFilter filter = new CookieSanitizingFilter(new CookieBlacklist(true, List.of("t"), true, true,
+                List.of("/", "/camel"), List.of(".example.com"), 10));
+        assertThat(filter.expiryHeadersPerCookie("/simple")).as("3 paths x (host-only + 1 domain)").isEqualTo(6);
+        assertThat(filter.expiryHeadersPerCookie("")).isEqualTo(4);
     }
 
     @SuppressWarnings("unchecked")

@@ -218,17 +218,14 @@ creed:
         max-total: 10
         max-per-route: 5
         response-timeout: 60s
-  # ===== /camel/* 的 Cookie 白名单（CookieSanitizingFilter；RFC 6265 校验始终开启）=====
-  # 不在白名单里的 Cookie：请求里去掉（业务看不到）、回一个过期的 Set-Cookie 让浏览器删掉、响应里不准写出。
-  # JSESSIONID 永远不管（不删、不过期、不拦，会话 Cookie 归 Tomcat 管），不用写进名单。
+  # ===== /camel/* 的 Cookie 黑名单（CookieSanitizingFilter；RFC 6265 校验始终开启）=====
+  # 名单里的 Cookie：请求里去掉（业务看不到）、回一个过期的 Set-Cookie 让浏览器删掉、响应里不准写出。不在名单里的照常放行。
+  # JSESSIONID 永远不管（不删、不过期、不拦，会话 Cookie 归 Tomcat 管），名单里的 glob 匹配到它也不算。
   # 名字是 glob：* 任意串，? 一个字符；默认不区分大小写（ignore-case）。
-  # 默认关：浏览器的 Cookie 不按端口隔离，localhost 上别的应用（Grafana 3000、前端 5173...）的 Cookie 也会被
-  # 带到这里——打开就会被删掉。生产上同一个域名下有兄弟应用时同理，名单要把它们的 Cookie 也写进来。
-  cookie-whitelist:
-    enabled: ${CREED_COOKIE_WHITELIST_ENABLED:false}
-    names:
-      - stickyId          # PaymentStickyProcessor：payment-resource 的粘性路由
-    # 默认 true：StickyId、STICKYID 都算 stickyId。RFC 6265 / 浏览器里它们是不同的 Cookie，要精确匹配就设 false。
+  cookie-blacklist:
+    enabled: ${CREED_COOKIE_BLACKLIST_ENABLED:false}
+    names: []             # 例如 [ ab_test, "_ga*", tracking ]
+    # 默认 true：AB_TEST、ab_test 都算。RFC 6265 / 浏览器里它们是不同的 Cookie，要精确匹配就设 false。
     ignore-case: true
     expire-in-browser: true
     # 浏览器只删 name + path + domain 都对上的 Cookie，请求里看不出它当初是哪个 path / domain 设的，
@@ -236,11 +233,19 @@ creed:
     expire-paths:
       - /
     expire-domains: []   # 例如 .example.com；不写 = 只删 host-only 的
+    # 前面的代理限制一个响应最多 max-response-headers 个头，一个 Cookie 却要 (expire-paths + context path) x (1 + expire-domains)
+    # 条过期 Set-Cookie。所以过期头在响应提交前一刻才写，先数响应里已有几个头，只用剩下的空位：
+    #   额度 = min(max-expiries-per-response, max-response-headers - reserved-headers - 已有头数)
+    # reserved-headers = 容器提交时才加、事先数不到的（Content-Type、Content-Length / Transfer-Encoding、Date、Connection、Keep-Alive）。
+    # 放不下的 Cookie 留给后面的请求（浏览器还会带上来，照样被拦），随着 API 访问分批删完。
+    max-expiries-per-response: ${CREED_COOKIE_BLACKLIST_MAX_EXPIRIES:10}
+    max-response-headers: ${CREED_MAX_RESPONSE_HEADERS:30}
+    reserved-headers: 5
   # ===== /camel/* 的 Header 白名单（HeaderWhitelistFilter，排在 Cookie 过滤器里面一层）=====
   # request：不在名单里的请求头，对业务来说不存在（getHeader 为 null，getHeaderNames 里没有；Camel 的 exchange 里也就没有）。
   # response：业务写出（setHeader / addHeader / int / date）的头不在名单里就丢弃。名字是 glob（* 任意串，? 一个字符），
   # 永远不区分大小写（HTTP 头名本身不区分）。永远保留、不用写：Content-Type / Content-Length / Transfer-Encoding /
-  # Content-Encoding、请求的 Host、Cookie / Set-Cookie（归 creed.cookie-whitelist 管）。
+  # Content-Encoding、请求的 Host、Cookie / Set-Cookie（归 creed.cookie-blacklist 管）。
   # 默认关。打开前确认 response 覆盖了 creed.camel.rest.headers.outbound-allowed——这里不放行，Camel 那层放行也出不去。
   header-whitelist:
     enabled: ${CREED_HEADER_WHITELIST_ENABLED:false}

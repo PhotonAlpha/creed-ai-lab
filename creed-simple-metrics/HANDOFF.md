@@ -174,17 +174,23 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 - **`cookieRelayRestClient` strips `JSESSIONID` from response `Set-Cookie`** (2026-10-13,
   `JsessionIdStrippingInterceptor`, other cookies kept). `POST /camel/api/cookie-relay` therefore
   forwards WSASID only. Unit-tested; not re-run against a live downstream.
-- **Cookie whitelist on `/camel/*`** (2026-12-02, `creed.cookie-whitelist.*`, **off by default**,
-  `CREED_COOKIE_WHITELIST_ENABLED=true`): `CookieSanitizingFilter` (+ `CookieWhitelist`, glob names `*` / `?`,
-  case-insensitive by default - `ignore-case`) drops non-whitelisted cookies from the request (`getCookies()` and the `Cookie` header), answers each
-  with `name=; Max-Age=0` on every `expire-paths` + the context path (+ `expire-domains`, host-only always) so the
-  browser deletes it, and keeps non-whitelisted `Set-Cookie`s the application writes out of the response.
-  `JSESSIONID` is never touched (`CookieWhitelist.SESSION_COOKIE`, listed or not). Default names: `stickyId`. RFC 6265 checks unchanged. Tests: `CookieWhitelistTest`,
-  `CookieWhitelistFilterTest`, `CookieWhitelistTomcatTest` (embedded Tomcat, over the wire). Not run against httpd /
-  a browser. Doc: `docs/cookie-whitelist.md`.
+- **Cookie blacklist on `/camel/*`** (2026-12-08, was a whitelist since 2026-12-02; `creed.cookie-blacklist.*`, **off by
+  default**, `CREED_COOKIE_BLACKLIST_ENABLED=true`): `CookieSanitizingFilter` (+ `CookieBlacklist`, glob names `*` / `?`,
+  case-insensitive by default - `ignore-case`) drops listed cookies from the request (`getCookies()` and the `Cookie`
+  header), answers each with `name=; Max-Age=0` on every `expire-paths` + the context path (+ `expire-domains`, host-only
+  always) so the browser deletes it, and keeps listed `Set-Cookie`s the application writes out of the response; every
+  other name passes. **The expiries respect the proxy's 30-header limit**: written at the response's commit point (first
+  body byte, `flushBuffer`, `sendError` / `sendRedirect`, end of chain) after counting the headers already there - budget
+  `min(max-expiries-per-response 10, max-response-headers 30 - reserved-headers 5 - present)` - whole cookies only, from
+  a rotating start; the rest are expired by later requests (the browser keeps sending them, they stay blocked
+  meanwhile). No room at all = WARN. Nothing else in the module counts response headers (`HttpHeaderSizeCheck` /
+  Tomcat check bytes only). `JSESSIONID` is never touched (`CookieBlacklist.SESSION_COOKIE`, even when a
+  glob matches it). Default names: none. RFC 6265 checks unchanged. Tests: `CookieBlacklistTest`,
+  `CookieBlacklistFilterTest` (incl. a simulated browser over several requests), `CookieBlacklistTomcatTest` (embedded
+  Tomcat, over the wire). Not run against httpd / a browser. Doc: `docs/cookie-blacklist.md`.
 - **Header whitelist on `/camel/*`** (2026-12-02, `creed.header-whitelist.*`, **off by default**,
   `CREED_HEADER_WHITELIST_ENABLED=true`): `HeaderWhitelistFilter` (+ `HeaderWhitelist`; globs via `NamePatterns`, shared
-  with the cookie whitelist; always case-insensitive), order `+11` just inside the cookie filter. Request: a
+  with the cookie blacklist; always case-insensitive), order `+11` just inside the cookie filter. Request: a
   non-whitelisted header does not exist for business code (`getHeader*` / `getHeaderNames`, so not in the Camel exchange
   either; query parameters untouched). Response: a non-whitelisted header written through the API is dropped. Always
   kept: framing headers, `Host`, `Cookie` / `Set-Cookie`. Stacks with `RestHeaderFilterStrategy`: response = the
@@ -224,10 +230,10 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Landmines
 
-- **Turning the cookie whitelist on deletes other apps' cookies in the browser.** Cookies are not isolated by port:
-  on `localhost` Grafana's (3000), the frontend's (5173) and every other local app's `Path=/` cookies reach
-  `/simple/camel/*` and get expired. Same in production for sibling apps behind one host name (httpd): list their
-  cookie names too, or set `expire-in-browser: false`. Why it is off by default.
+- **A wide cookie-blacklist glob deletes other apps' cookies in the browser.** Cookies are not isolated by port: on
+  `localhost` Grafana's (3000), the frontend's (5173) and every other local app's `Path=/` cookies reach `/simple/camel/*`.
+  The blacklist only expires what it lists, so keep globs like `*` / `_*` out of it (the whitelist it replaced expired
+  all of them - why that was off by default).
 
 - **Strict TLS checks the resolved instance's host name against the SAN**: `LoadBalancerRoutePlanner` builds the route
   from the chosen instance, so it is `localhost` here, not the service-id. `CA-Generation.sh` signs

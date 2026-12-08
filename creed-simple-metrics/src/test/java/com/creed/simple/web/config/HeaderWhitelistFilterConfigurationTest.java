@@ -21,7 +21,7 @@ class HeaderWhitelistFilterConfigurationTest {
         FilterRegistrationBean<HeaderWhitelistFilter> registration =
                 new HeaderWhitelistFilterConfiguration().headerWhitelistFilter(DEFAULTS);
         int cookieOrder = new CookieSanitizingFilterConfiguration().cookieSanitizingFilter(
-                new CookieWhitelistProperties(false, List.of(), true, true, List.of("/"), List.of())).getOrder();
+                new CookieBlacklistProperties(false, List.of(), true, true, List.of("/"), List.of(), 10, 30, 5), "").getOrder();
         int auditOrder = new AuditLoggingFilterConfiguration().auditLoggingFilter().getOrder();
 
         assertThat(registration.getUrlPatterns()).containsExactly("/camel/*");

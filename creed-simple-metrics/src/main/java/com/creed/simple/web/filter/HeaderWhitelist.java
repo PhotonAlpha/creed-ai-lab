@@ -14,7 +14,7 @@ import java.util.Set;
  *   <li>message framing - {@code Content-Type}, {@code Content-Length}, {@code Transfer-Encoding},
  *       {@code Content-Encoding}: without them a body cannot be read or written correctly;</li>
  *   <li>{@code Host} (request);</li>
- *   <li>{@code Cookie} / {@code Set-Cookie}: the cookie whitelist's business ({@link CookieSanitizingFilter}).</li>
+ *   <li>{@code Cookie} / {@code Set-Cookie}: the cookie blacklist's business ({@link CookieSanitizingFilter}).</li>
  * </ul>
  *
  * <p>{@link #disabled()} lets everything through.

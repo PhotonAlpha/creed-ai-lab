@@ -1,7 +1,7 @@
 package com.creed.simple.web;
 
+import com.creed.simple.web.filter.CookieBlacklist;
 import com.creed.simple.web.filter.CookieSanitizingFilter;
-import com.creed.simple.web.filter.CookieWhitelist;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServlet;
 import jakarta.servlet.http.HttpServletRequest;
@@ -29,10 +29,10 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The whitelist on a real Tomcat, over the wire: what business code sees, what the browser is told to delete, which
+ * The blacklist on a real Tomcat, over the wire: what business code sees, what the browser is told to delete, which
  * {@code Set-Cookie}s leave - and that the session cookie Tomcat itself manages is left alone.
  */
-class CookieWhitelistTomcatTest {
+class CookieBlacklistTomcatTest {
 
     private Tomcat tomcat;
     private File base;
@@ -40,7 +40,7 @@ class CookieWhitelistTomcatTest {
 
     @BeforeEach
     void start() throws LifecycleException, IOException {
-        base = Files.createTempDirectory("cookie-whitelist-tomcat").toFile();
+        base = Files.createTempDirectory("cookie-blacklist-tomcat").toFile();
         tomcat = new Tomcat();
         tomcat.setBaseDir(base.getAbsolutePath());
         tomcat.setPort(0);
@@ -49,6 +49,14 @@ class CookieWhitelistTomcatTest {
         Tomcat.addServlet(context, "business", new HttpServlet() {
             @Override
             protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+                String own = req.getParameter("headers");
+                if (own != null) { // a busy response: n headers of its own
+                    for (int i = 0; i < Integer.parseInt(own); i++) {
+                        resp.addHeader("X-Biz-" + i, "v");
+                    }
+                    resp.getWriter().print("busy");
+                    return;
+                }
                 req.getSession(true); // Tomcat adds JSESSIONID itself
                 resp.addCookie(new Cookie("stickyId", "pay-1"));
                 resp.addCookie(new Cookie("tracking", "t9"));
@@ -62,7 +70,7 @@ class CookieWhitelistTomcatTest {
         FilterDef def = new FilterDef();
         def.setFilterName("cookieSanitizingFilter");
         def.setFilter(new CookieSanitizingFilter(
-                new CookieWhitelist(true, List.of("stickyId", "_splunk_rum_*"), true, true, List.of("/"), List.of())));
+                new CookieBlacklist(true, List.of("tracking", "ab_*", "JSESSIONID"), true, true, List.of("/"), List.of(), 10)));
         context.addFilterDef(def);
         FilterMap map = new FilterMap();
         map.setFilterName("cookieSanitizingFilter");
@@ -89,19 +97,35 @@ class CookieWhitelistTomcatTest {
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
 
-        // business code saw only the whitelisted cookies - and JSESSIONID, which is never filtered
+        // business code saw everything but the blacklisted ab_test - JSESSIONID too, although listed: never filtered
         assertThat(response.body()).isEqualTo(
                 "cookies=stickyId,_splunk_rum_sid,JSESSIONID; header=stickyId=pay-0; _splunk_rum_sid=abc; JSESSIONID=old");
 
         List<String> setCookies = response.headers().allValues("Set-Cookie");
-        // the browser is told to delete what it sent that is not whitelisted - on / and on the context path
+        // the browser is told to delete the blacklisted cookie it sent - on / and on the context path
         assertThat(setCookies).anyMatch(h -> h.startsWith("ab_test=; Path=/; Max-Age=0"))
                 .anyMatch(h -> h.startsWith("ab_test=; Path=/simple; Max-Age=0"));
-        // the whitelisted one the business set leaves; the others never do
+        // what the business set leaves, unless blacklisted
         assertThat(setCookies).anyMatch(h -> h.startsWith("stickyId=pay-1"))
                 .noneMatch(h -> h.startsWith("tracking="));
         // the session cookie is Tomcat's: its new one goes out as it is, and it is never expired
         assertThat(setCookies).anyMatch(h -> h.startsWith("JSESSIONID=") && h.contains("Path=/simple"))
                 .noneMatch(h -> h.startsWith("JSESSIONID=;"));
+    }
+
+    @Test
+    void aBusyResponseStaysWithinTheHeaderLimitOnTheWire() throws Exception {
+        HttpResponse<String> response = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build().send(
+                HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/simple/camel/api/orders?headers=22"))
+                        .header("Cookie", "tracking=1; ab_1=1; ab_2=1; ab_3=1; ab_4=1")
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+
+        int lines = response.headers().map().values().stream().mapToInt(List::size).sum();
+        assertThat(response.body()).isEqualTo("busy");
+        // 22 + one blacklisted cookie (2 expiries) + what Tomcat adds at commit (Content-Type, Content-Length, Date,
+        // Keep-Alive, Connection); the other four cookies wait for a later request
+        assertThat(response.headers().allValues("Set-Cookie")).hasSize(2);
+        assertThat(lines).isLessThanOrEqualTo(30);
     }
 }

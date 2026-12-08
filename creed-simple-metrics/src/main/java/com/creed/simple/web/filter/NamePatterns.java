@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 
 /**
  * A list of name globs - {@code *} = any run of characters (none included), {@code ?} = exactly one, everything else
- * literal ({@code .}, {@code -}, {@code [} included) - matched against a whole name. Shared by {@link CookieWhitelist}
+ * literal ({@code .}, {@code -}, {@code [} included) - matched against a whole name. Shared by {@link CookieBlacklist}
  * and {@link HeaderWhitelist}.
  */
 public final class NamePatterns {

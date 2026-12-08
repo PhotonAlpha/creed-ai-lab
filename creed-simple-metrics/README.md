@@ -87,10 +87,10 @@ httpd 侧最小配置、四个坑（MCMP 端点是 VirtualHost 的 `/` 而不是
 context path **`/simple`**，不是 `/camel` servlet 映射）与本地验证步骤见
 **[docs/mod-cluster-registration.md](docs/mod-cluster-registration.md)**。
 
-`/camel/*` 上可以开启 **Cookie 白名单**（`creed.cookie-whitelist.*`，默认关闭，`CREED_COOKIE_WHITELIST_ENABLED=true`）：
-不在白名单里的 Cookie（名字支持 `*` / `?` 通配）不会进入业务、会在浏览器里被删掉、也不会出现在响应里；`JSESSIONID`
-永远不管。打开前注意它会删掉同一主机上别的应用的 Cookie（Cookie 不按端口隔离）——配置、匹配规则、浏览器删除的原理和限制见
-**[docs/cookie-whitelist.md](docs/cookie-whitelist.md)**。
+`/camel/*` 上可以开启 **Cookie 黑名单**（`creed.cookie-blacklist.*`，默认关闭，`CREED_COOKIE_BLACKLIST_ENABLED=true`）：
+名单里的 Cookie（名字支持 `*` / `?` 通配）不会进入业务、会在浏览器里被删掉、也不会出现在响应里，其余照常放行；`JSESSIONID`
+永远不管。代理限制一个响应最多 30 个头，所以过期 `Set-Cookie` 在响应提交前一刻才写，先数响应里已有几个头，只用剩下的空位
+（最多 `max-expiries-per-response` 条，默认 10），剩下的随着后续请求分批删——配置、匹配规则、浏览器删除的原理和限制见 **[docs/cookie-blacklist.md](docs/cookie-blacklist.md)**。
 
 同样在 `/camel/*` 上还有 **Header 白名单**（`creed.header-whitelist.*`，默认关闭，`CREED_HEADER_WHITELIST_ENABLED=true`）：
 请求、响应各一份名单（glob，不区分大小写），不在名单里的请求头对业务（含 Camel exchange）不可见，业务写出的不在名单里的响应头
