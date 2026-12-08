@@ -1,5 +1,6 @@
 package com.creed.simple.web.logbook;
 
+import org.springframework.util.AntPathMatcher;
 import org.zalando.logbook.HttpRequest;
 import org.zalando.logbook.HttpResponse;
 import org.zalando.logbook.Strategy;
@@ -9,10 +10,14 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Custom Logbook {@link Strategy} that gates <em>response-body</em> buffering on two independent axes,
+ * Custom Logbook {@link Strategy} that gates <em>response-body</em> buffering on three independent axes,
  * complementing the request-side {@code requestCondition} gate (see {@link LogbookAuditConfiguration}):
  *
  * <ul>
+ *   <li><b>Request path</b> ({@code creed.logbook.skip-paths}, Ant patterns) — a matching request is still audited in
+ *       full (request line, headers, body) and its response's status line and headers are logged; only the response
+ *       <em>body</em> is left out (2026-12-08, asked for: headers of bulk / large responses wanted, their bodies not;
+ *       {@code skip-paths} used to drop the whole exchange - that is {@code logbook.predicate.exclude} now).</li>
  *   <li><b>Response content-type</b> — only buffer/log the response body when its {@code Content-Type}
  *       matches {@code allowedResponseContentTypes} (default {@code application/json}). This is the
  *       response counterpart the request condition cannot cover: {@code Logbook.condition()} is a
@@ -49,27 +54,52 @@ import java.util.Locale;
  */
 public final class ContentAwareBodyStrategy implements Strategy {
 
+    private static final AntPathMatcher PATH_MATCHER = new AntPathMatcher();
+
     /** Lowercased allow-list; empty disables the content-type gate (status gate, if any, still applies). */
     private final List<String> allowedResponseContentTypes;
     private final boolean bodyOnError;
     private final int minimumStatus;
+    /** Ant patterns on {@link HttpRequest#getPath()}: the response body of a matching request is never buffered. */
+    private final List<String> skipPaths;
 
     public ContentAwareBodyStrategy(List<String> allowedResponseContentTypes, boolean bodyOnError, int minimumStatus) {
+        this(allowedResponseContentTypes, bodyOnError, minimumStatus, List.of());
+    }
+
+    public ContentAwareBodyStrategy(List<String> allowedResponseContentTypes, boolean bodyOnError, int minimumStatus,
+                                    List<String> skipPaths) {
         this.allowedResponseContentTypes = allowedResponseContentTypes;
         this.bodyOnError = bodyOnError;
         this.minimumStatus = minimumStatus;
+        this.skipPaths = List.copyOf(skipPaths);
     }
 
     @Override
     public HttpResponse process(HttpRequest request, HttpResponse response) throws IOException {
-        return shouldBufferResponseBody(response) ? response.withBody() : response.withoutBody();
+        return shouldBufferResponseBody(request, response) ? response.withBody() : response.withoutBody();
     }
 
-    private boolean shouldBufferResponseBody(HttpResponse response) {
+    private boolean shouldBufferResponseBody(HttpRequest request, HttpResponse response) {
+        if (pathSkipsResponseBody(request.getPath())) {
+            return false;
+        }
         if (bodyOnError && response.getStatus() < minimumStatus) {
             return false;
         }
         return contentTypeAllowed(response.getContentType());
+    }
+
+    private boolean pathSkipsResponseBody(String path) {
+        if (path == null) {
+            return false;
+        }
+        for (String pattern : skipPaths) {
+            if (PATH_MATCHER.match(pattern, path)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean contentTypeAllowed(String contentType) {

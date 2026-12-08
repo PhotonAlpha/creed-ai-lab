@@ -217,22 +217,32 @@ request. Mechanism, the two factories side by side, performance: same doc §3–
 Both `EventNotifier`/`RoutePolicyFactory` need no manual wiring — the classic `<camelContext>` factory
 bean auto-discovers every such bean in the Spring registry.
 
-### Logbook production tuning (`web/LogbookAuditConfiguration` + `ContentAwareBodyStrategy`)
+### Logbook production tuning (`web/logbook/LogbookAuditConfiguration` + `ContentAwareBodyStrategy`)
 
 The shared Logbook instance (inbound servlet filter + both hc5 exec handlers) is tuned for production via
-this module's own `creed.logbook.*` props, because Logbook's native property surface can't express any of
+this module's own `creed.logbook.*` props - bound to the `CreedLogbookProperties` record (2026-12-08, asked for: no
+`@Value`; not `LogbookProperties`, that name is Logbook's own; the two `*.enabled` switches are also read by
+`@ConditionalOnProperty`, which runs before any properties bean exists) - because Logbook's native property surface can't express any of
 it (its `logbook.predicate.*` only has path/method fields). Two extension beans hook Logbook's
 `@ConditionalOnMissingBean` points:
 - `requestCondition` (a `Predicate<HttpRequest>` — must keep that exact bean name) is the top-level
-  `Logbook.condition()`: `creed.logbook.skip-paths` (Ant patterns) + `creed.logbook.allowed-content-types`
-  (default `application/json`) gate the **request** before any body buffering — a non-matching request
-  drops the whole audit.
+  `Logbook.condition()`: `creed.logbook.allowed-content-types` (default `application/json`) gates the
+  **request** before any body buffering — a non-matching request drops the whole audit. Dropping a path
+  entirely is Logbook's own `logbook.predicate.exclude`.
 - `logbookStrategy` (`ContentAwareBodyStrategy`) gates the **response body** in `process(request,response)`
   — the only place the response content-type is visible (`condition` runs pre-request). Same
   `allowed-content-types` list, but a non-matching response only drops its body (metadata line stays,
-  since the request was already emitted). Optional `creed.logbook.body-on-error.*` adds a status gate; the
+  since the request was already emitted). `creed.logbook.skip-paths` (Ant) drops only the response body by
+  **request path** - request and response status/headers still logged (2026-12-08, asked for: it used to drop the
+  whole exchange in `requestCondition`; a separate `skip-response-body-paths` was merged into it the same day). Paths are Logbook's `getPath()`: inbound = full URI incl. `/simple`, outbound = downstream path.
+  `SkipResponseBodyLogbookFilterTest` runs the real `LogbookFilter` + formatter. Optional `creed.logbook.body-on-error.*` adds a status gate; the
   decision is in `process(...)` so it's a genuine buffering skip, not a suppressed log line (unlike every
   built-in Logbook strategy, which only overrides `write()` after both bodies are already buffered).
+- **One `Logbook` bean, both directions**: `logbook.predicate.exclude` applies inbound and outbound, each request on its
+  OWN path - excluding an inbound `/simple/camel/api/x/**` does not silence the camel-http calls it triggers
+  (`/api/catalog/...`). One side only: `logbook.server.predicate.*` (Origin `REMOTE` = servlet `RemoteRequest`) /
+  `logbook.client.predicate.*` (Origin `LOCAL` = hc5 `LocalRequest`), Logbook 4.2.0
+  `mergeWithOriginSpecificPredicates`. Doc: `docs/logbook-production-tuning.md` 「入站 / 出站分开排除」.
 
 Output goes to a dedicated `${appName}-logbook.log` behind an `AsyncAppender` (`neverBlock=true`,
 `discardingThreshold=0`) so audit I/O never blocks the synchronous hc5 call thread. Full knob list,

@@ -136,7 +136,7 @@ logbook:
     max-body-size: 4096                  # 只截断"写出"的内容,见下面 body 策略的说明
 creed:
   logbook:
-    skip-paths: []                       # 按需加 Ant 模式,高流量/无意义路径整个跳过审计
+    skip-paths: []                       # Ant 模式:只跳过响应 body,请求和响应 headers 照记(整条跳过用 logbook.predicate.exclude)
     body-on-error:
       enabled: false                     # 生产建 true;测试/本地留 false 便于调试
       minimum-status: 500
@@ -160,7 +160,9 @@ creed:
     响应),非白名单响应**只丢 body、留元数据行**(请求那时已写出,丢不掉)。这个方向差异是 Logbook
     生命周期决定的,详见 [logbook-production-tuning.md](logbook-production-tuning.md)。
 
-  另外 `creed.logbook.skip-paths`(Ant 模式路径黑名单)也在 `requestCondition` 里叠加。Logbook 自身的
+  另外 `creed.logbook.skip-paths`(Ant 模式)在 `ContentAwareBodyStrategy` 里按请求路径去掉响应 body、保留请求和响应
+  headers(2026-12-08 前是在 `requestCondition` 里整条不记;整条跳过现在用 `logbook.predicate.exclude`)。整块配置绑定在
+  `CreedLogbookProperties`。Logbook 自身的
   `logbook.predicate.include/exclude` 只支持 path/method 两个字段(反编译 `LogbookProperties.LogbookPredicate`
   确认过),没有内容类型维度——这正是要另开 `creed.logbook.*` 而不是复用 `logbook.predicate.*` 的原因;
   两者叠加生效,不是替代。

@@ -88,4 +88,22 @@ class ContentAwareBodyStrategyTest {
         ContentAwareBodyStrategy strategy = new ContentAwareBodyStrategy(List.of("application/json"), false, 500);
         assertThat(process(strategy)).isSameAs(buffered);
     }
+
+    @Test
+    void aSkipResponseBodyPathDropsOnlyTheBodyWhateverTheTypeOrStatus() throws IOException {
+        wire(500, "application/json");
+        when(request.getPath()).thenReturn("/simple/camel/api/bulk/feed");
+        ContentAwareBodyStrategy strategy =
+                new ContentAwareBodyStrategy(List.of("application/json"), false, 500, List.of("/simple/camel/api/bulk/**"));
+        assertThat(process(strategy)).isSameAs(skipped);
+    }
+
+    @Test
+    void otherPathsAreNotAffected() throws IOException {
+        wire(200, "application/json");
+        when(request.getPath()).thenReturn("/simple/camel/api/orders");
+        ContentAwareBodyStrategy strategy =
+                new ContentAwareBodyStrategy(List.of("application/json"), false, 500, List.of("/simple/camel/api/bulk/**"));
+        assertThat(process(strategy)).isSameAs(buffered);
+    }
 }

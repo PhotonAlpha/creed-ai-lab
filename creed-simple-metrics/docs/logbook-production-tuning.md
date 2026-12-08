@@ -28,7 +28,9 @@
 ## 全部开关一览(`application.yml`)
 
 Logbook 原生的 `logbook.*` + 本模块自己加的 `creed.logbook.*`(后者是 Logbook 属性面**没有**的能力,
-落在 `web/LogbookAuditConfiguration.java` 两个 bean 里):
+落在 `web/logbook/LogbookAuditConfiguration.java` 两个 bean 里;整块绑定到 `CreedLogbookProperties`
+(`@ConfigurationProperties("creed.logbook")`,record),不再用 `@Value`。名字带 `Creed` 是为了和 Logbook
+自己的 `LogbookProperties` 区分):
 
 ```yaml
 logbook:
@@ -43,7 +45,8 @@ logbook:
     max-body-size: 4096            # 只截断"写出"的字节数,body 仍会先完整缓冲(见下)
 creed:
   logbook:
-    skip-paths: []                 # Ant 模式路径黑名单,在 condition 里叠加(高流量/无意义路径整条跳过)
+    skip-paths: []                 # Ant 模式:只不记响应 body,请求(含 body)和响应的 status / headers 照记(见下节);
+                                   # 整条跳过用 logbook.predicate.exclude
     allowed-content-types: [application/json]   # 内容类型白名单,请求+响应两个方向都用(见下节)
     body-on-error:
       enabled: false               # 生产建 true:响应 body 只在 status>=minimum-status 时缓冲/记录
@@ -51,6 +54,69 @@ creed:
     # strategy.enabled: true       # (默认 true)本模块接管 Strategy;设 false 回退 Logbook 内置策略
     # request-condition.enabled: true  # (默认 true)本模块接管 condition;设 false 回退 $ -> true
 ```
+
+## `skip-paths`:只跳过响应 body
+
+| 配置 | 请求行 + headers + body | 响应 status + headers | 响应 body | 落点 |
+|---|---|---|---|---|
+| `creed.logbook.skip-paths` | 记 | **记** | 不记、也不缓冲 | `ContentAwareBodyStrategy.process(request, response)` |
+| `logbook.predicate.exclude`(Logbook 原生) | 不记 | 不记 | 不记 | Logbook 的 condition(整条跳过,`/actuator/**` 就是这么排除的) |
+
+> 2026-12-08 前 `skip-paths` 是在 `requestCondition` 里**整条**跳过(请求、响应都不记)。按要求改成只跳过响应 body,
+> 中间短暂存在过的 `skip-response-body-paths` 并进了 `skip-paths`。要整条跳过,用上表第二行。
+
+`skip-paths` 适合大响应 / 批量接口:想看到调用发生了、状态码和响应头(`X-Total-Count`、
+`Content-Length`……),不要 body。它按**请求路径**判断,所以不受响应 Content-Type / status 影响,两个方向的集成都可靠。
+
+两个列表匹配的都是 Logbook 的 `HttpRequest.getPath()`:入站(servlet `LogbookFilter`)是完整的 request URI,
+**带 context path**(`/simple/camel/api/...`);出站(hc5 `LogbookHttpExecHandler`)是下游的路径(`/api/catalog/...`)。
+`SkipResponseBodyLogbookFilterTest` 用真实的 `LogbookFilter` + 本策略 + Logbook 的 HTTP 格式化器验证:匹配的路径日志里有
+`200 OK` 和响应头、没有 body,客户端照样拿到完整 body。
+
+## 入站 / 出站分开排除:`logbook.server.*` 与 `logbook.client.*`
+
+本模块只有**一个** `Logbook` bean,入站 `LogbookFilter`、camel-http 组件里的 `LogbookHttpExecHandler`
+(`CamelHttpComponents`)、两个 RestClient(`HttpServiceClientConfig`、`CookieRelayRestClientConfiguration`)共用。
+所以 `logbook.predicate.exclude` **两个方向都生效**,但每条请求只拿**自己的** path 去匹配:入站排除了
+`/simple/camel/api/poll/**`,这个请求处理中 camel-http 发出的下游调用(path 是 `/api/catalog/...`)照样记。
+
+Logbook 4.2.0 按请求的 `getOrigin()` 区分两侧(`LogbookAutoConfiguration.mergeWithOriginSpecificPredicates`):
+
+```java
+return request -> request.getOrigin() == Origin.REMOTE
+        ? serverPredicate.test(request)   // logbook.server.predicate.*
+        : clientPredicate.test(request);  // logbook.client.predicate.*
+```
+
+| 集成 | 请求类 | `getOrigin()` | 走哪侧 | 本模块里是谁 |
+|---|---|---|---|---|
+| logbook-servlet | `RemoteRequest` | `REMOTE`(外面发进来的) | **server** | `LogbookFilter`,所有进 `/simple/**` 的请求 |
+| logbook-httpclient5 | `LocalRequest` | `LOCAL`(本应用发出去的) | **client** | `LogbookHttpExecHandler`:camel-http `http`/`https`/`catalog-bulk`、两个 RestClient |
+
+和 path、端口、组件名都无关,只看请求经过哪个集成。叠加顺序:全局条件(`requestCondition` bean 的 Content-Type 闸门
++ `logbook.predicate.include/exclude`,两侧都过)→ 按 origin 二选一 → 再叠该侧的 `include/exclude`。
+
+```yaml
+logbook:
+  predicate:
+    exclude:
+      - path: /actuator/**                  # 两侧
+  server:
+    predicate:
+      exclude:
+        - path: /simple/camel/api/poll/**   # 只入站:带 context path
+  client:
+    predicate:
+      exclude:
+        - path: /api/catalog/bulk/**        # 只出站:下游路径
+```
+
+- 以 `/` 开头的 pattern 只比 path(`Conditions.requestTo`),不分下游服务;不以 `/` 开头则比完整
+  `scheme://authority/path`,可用来限定某个服务(authority 是否为 service-id 未验证)。
+- **没有"跟着入站一起跳过"**:入站被 server 侧排除,它触发的下游调用是独立的 `LocalRequest`,仍按 client 侧判断。
+- 被 exclude 的请求**整条**不记(status、headers 也没有);只想去掉响应 body 用 `creed.logbook.skip-paths`
+  (同样按各自 path,出站写下游路径)。exclude 只影响 Logbook 日志:`http.client.request` 指标、熔断器、
+  `LB resolved -> instance=` 不受影响。
 
 ## 请求 vs 响应内容类型过滤:同一个白名单,两种效果
 

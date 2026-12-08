@@ -145,6 +145,9 @@ logbook:
   predicate:
     exclude:
       - path: /actuator/**   # keep scrape traffic out of the audit log
+  client:
+    predicate:
+      exclude: []
   format:
     style: http               # readable multi-line blocks — good for local debugging; switch to
                                # `splunk` (single-line field=value) for production (alternatives: json, curl)
@@ -286,9 +289,12 @@ creed:
   # conditional Strategy bean) — kept as separate creed.logbook.* properties instead of overloading
   # logbook.* since they're this module's own additions, not Logbook's own config surface.
   logbook:
-    # Ant-style path patterns to skip auditing entirely for (e.g. high-traffic/low-value endpoints);
-    # empty here since this module's own hc5 traffic (fetch-catalog/order/payment, cookie-relay) has no
-    # such path today — populate per-deployment.
+    # Bound to web/logbook/CreedLogbookProperties. Paths below are matched against Logbook's request path:
+    # inbound (servlet) = the full request URI incl. the context path (/simple/camel/api/...), outbound (hc5)
+    # = the downstream path (/api/catalog/...).
+    # Ant-style path patterns whose RESPONSE BODY is not buffered/logged; the request (body included) and the
+    # response's status line + headers are still logged. For bulk / large responses where only the headers matter.
+    # To drop a path from the audit ENTIRELY use Logbook's own logbook.predicate.exclude (as /actuator/** above).
     skip-paths: []
     # Content-Type allow-list, applied in BOTH directions (case-insensitive prefix match, so
     # "application/json;charset=UTF-8" matches "application/json"):
