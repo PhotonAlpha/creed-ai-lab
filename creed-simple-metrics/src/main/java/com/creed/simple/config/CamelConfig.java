@@ -89,10 +89,13 @@ public class CamelConfig {
      * Replaces the camel-spring-boot auto-configured template so its async methods
      * ({@code asyncRequestBody*}) run on a context-propagating executor: {@code captureAll()} snapshots
      * the caller thread's ThreadLocals (the Micrometer Observation scope) at submit time and restores
-     * them on the pool thread, where reopening the Observation scope reopens the Brave span scope and
-     * the {@code MyMDCScopeDecorator} MDC keys. With {@code correlationTraceId} now a <em>local</em>
-     * baggage field it no longer rides on HTTP headers, so this in-process snapshot is the only way the
-     * pool thread inherits it. The raw pool is created through the {@link
+     * them on the pool thread, where reopening the Observation scope reopens the Brave span scope and with
+     * it {@code MyMDCScopeDecorator} (the pool thread's MDC {@code traceId} = the {@code correlationTraceId}
+     * local baggage, {@code spanId} = Brave's). An
+     * in-process hop carries no HTTP headers, so this snapshot is the only way the pool thread inherits the
+     * trace. It needs a real Brave tracer: with the noop one (Boot 4 without
+     * {@code spring-boot-micrometer-tracing-brave}, until 2026-12-09) the scope reopens but nothing writes
+     * the MDC - {@code ProducerTemplateTracePropagationTest}. The raw pool is created through the {@link
      * org.apache.camel.spi.ExecutorServiceManager} so Camel still owns its shutdown; only the wrapper is
      * handed to the template.
      */

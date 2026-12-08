@@ -1,6 +1,5 @@
 package com.creed.simple.lb;
 
-import com.creed.metrics.ConnectionPoolMetrics;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.binder.MeterBinder;
 import org.apache.hc.client5.http.ConnectionKeepAliveStrategy;

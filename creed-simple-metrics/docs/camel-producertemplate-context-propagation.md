@@ -1,5 +1,10 @@
 # ProducerTemplate 线程模型与 traceId/上下文传播:原理、方案与踩坑
 
+> **2026-12-09**:此前 Boot 4 缺 `spring-boot-micrometer-tracing-brave`,实际跑的是 noop tracer——`TracingConfig` /
+> `MyMDCScopeDecorator` 没有生效,MDC 里的 traceId 只是 `TracingFilter` 在请求线程上手写的值。补上后 Brave 真正生效,
+> `correlationTraceId` 经 `MyMDCScopeDecorator` 写进每个线程的 MDC(`ProducerTemplateTracePropagationTest`)。
+> 下文的观察是在 noop tracer 下做的,结论需按此理解。
+
 `asyncRequestBody*` 会把路由执行切到 ProducerTemplate 内部线程池,而 traceId(Observation scope /
 Brave span / baggage → MDC)全是 ThreadLocal 语义——本文记录这条断链是怎么发生的、曾经"看似没断"
 的假象来自哪里,以及最终方案:**context-propagating executor**(`CamelConfig.producerTemplate`)。

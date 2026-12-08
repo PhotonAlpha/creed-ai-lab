@@ -20,6 +20,14 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Current state
 
+- 2026-12-09: **Brave actually runs now; `creed-common-metrics` removed** (asked for: `asyncRequestBody` logged no
+  traceId). Root cause: Boot 4 keeps `BraveAutoConfiguration` in `spring-boot-micrometer-tracing-brave`, which was
+  missing - with only the bridge the tracer was noop, `TracingConfig` / `MyMDCScopeDecorator` did nothing and the MDC
+  traceId was `TracingFilter`'s hand-written `MDC.put` on the request thread only. Now `correlationTraceId` reaches every
+  thread's MDC (request, ProducerTemplate pool, `agg-poolA`, `notify-poolB`; measured on a running node) and Brave's
+  traceId / spanId are real. The custom correlation layer stays (asked for). Removed: the `otel:` block,
+  `application-prometheus.yml` (an exclusion of a Boot 3 class name), the `metrics: actuator` profile group;
+  `ConnectionPoolMetrics` moved to `lb/`. `ProducerTemplateTracePropagationTest`.
 - 2026-12-01: **camel-http pools are Spring beans, shared with a transitional RestTemplate** (asked for; replaces the
   2026-11-27 "registrar for everything, component owns its pool" design). `CamelConfig.ManualHttpComponents` hand-writes
   three beans per component: a `ManagedHttpClientPool` (`camelHttpClientPool` / `catalogBulkClientPool`: mTLS pool, idle
@@ -230,6 +238,8 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Landmines
 
+- **On Boot 4 `micrometer-tracing-bridge-brave` alone gives the noop tracer** - declare
+  `spring-boot-micrometer-tracing-brave`. Symptom: `[app,,]` in every log line, `tracer.currentSpan()` traceId empty.
 - **A wide cookie-blacklist glob deletes other apps' cookies in the browser.** Cookies are not isolated by port: on
   `localhost` Grafana's (3000), the frontend's (5173) and every other local app's `Path=/` cookies reach `/simple/camel/*`.
   The blacklist only expires what it lists, so keep globs like `*` / `_*` out of it (the whitelist it replaced expired

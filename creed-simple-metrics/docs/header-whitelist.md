@@ -45,7 +45,7 @@ creed:
 ## 2. 名字匹配
 
 - glob：`*` 任意长度（含 0）的任意字符，`?` 恰好一个字符，其他一律按字面（`X-B3-*` 匹配 `X-B3-TraceId`，不匹配 `X-B3`）。
-  和 Cookie 白名单是同一套规则（`NamePatterns`）。
+  和 Cookie 黑名单是同一套规则（`NamePatterns`）。
 - 整个名字匹配，**永远不区分大小写**——HTTP 头名本身就不区分（RFC 9110 §5.1），所以没有开关。
 
 ## 3. 永远保留（不用写进名单，写了也一样）
@@ -54,7 +54,7 @@ creed:
 |---|---|---|
 | `Content-Type`、`Content-Length`、`Transfer-Encoding`、`Content-Encoding` | 请求 + 响应 | 报文分帧：没有它们 body 读不对、写不对 |
 | `Host` | 请求 | 虚拟主机、重定向、URL 构建都依赖它 |
-| `Cookie` / `Set-Cookie` | 请求 / 响应 | 归 Cookie 白名单（`creed.cookie-whitelist`，[docs/cookie-whitelist.md](cookie-whitelist.md)）管，两边规则不打架 |
+| `Cookie` / `Set-Cookie` | 请求 / 响应 | 归 Cookie 黑名单（`creed.cookie-blacklist`，[docs/cookie-blacklist.md](cookie-blacklist.md)）管，两边规则不打架 |
 
 ## 4. 和其他几层的关系
 

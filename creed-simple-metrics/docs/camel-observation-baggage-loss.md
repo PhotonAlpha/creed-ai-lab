@@ -1,5 +1,10 @@
 # `correlationTraceId` 在 camel-http 调用里丢失:排查过程、根因与 `camel-observation-starter` 的移除
 
+> **2026-12-09**:此前 Boot 4 缺 `spring-boot-micrometer-tracing-brave`,实际跑的是 noop tracer——`TracingConfig` /
+> `MyMDCScopeDecorator` 没有生效,MDC 里的 traceId 只是 `TracingFilter` 在请求线程上手写的值。补上后 Brave 真正生效,
+> `correlationTraceId` 经 `MyMDCScopeDecorator` 写进每个线程的 MDC(`ProducerTemplateTracePropagationTest`)。
+> 下文的观察是在 noop tracer 下做的,结论需按此理解。
+
 本文记录一次真实的踩坑排查:`MyMDCScopeDecorator.CORRELATION_FIELD`(local baggage 字段
 `correlationTraceId`,见 [camel-audit-observability.md](camel-audit-observability.md) 与
 [camel-producertemplate-context-propagation.md](camel-producertemplate-context-propagation.md))在

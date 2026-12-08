@@ -160,6 +160,14 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-micrometer-tracing</artifactId>
         </dependency>
+        <!-- Boot 4 moved BraveAutoConfiguration (Tracer, Tracing, MDCScopeDecorator -> traceId/spanId MDC, W3C
+             propagation) into this module. The bridge alone gives NO Brave tracer: until 2026-12-09 only the bridge was
+             declared, Boot fell back to the noop tracer, every log line's traceId was empty and nothing reached the
+             ProducerTemplate / aggregatePoolA / notificationPoolB threads. TracingAutoConfigurationTest pins it. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-micrometer-tracing-brave</artifactId>
+        </dependency>
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-tracing-bridge-brave</artifactId>
@@ -200,10 +208,9 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
-        <dependency>
-            <groupId>com.creed</groupId>
-            <artifactId>creed-common-metrics</artifactId>
-        </dependency>
+        <!-- No creed-common-metrics (removed 2026-12-09): it brought micrometer-tracing-bridge-otel +
+             opentelemetry-spring-boot-starter next to Brave (two bridges, one Tracer slot). The one class used here,
+             ConnectionPoolMetrics, now lives in com.creed.simple.lb. -->
     </dependencies>
 
 </project>

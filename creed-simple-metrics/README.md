@@ -20,7 +20,7 @@ include 误杀出站、jackson 漏洞误报）、hc5 entity 一次性流的 `wri
 **[docs/camel-audit-observability.md](docs/camel-audit-observability.md)**；把 Logbook 调到生产可用的
 完整清单（请求/响应内容类型过滤的方向差异、`body-on-error` 零缓冲策略、独立异步落盘）见
 **[docs/logbook-production-tuning.md](docs/logbook-production-tuning.md)**。local baggage 字段
-`correlationTraceId`（`MyMDCScopeDecorator`）在单跳同步 `<to>` 调用里丢失的排查过程，以及
+`correlationTraceId`（`MyMDCScopeDecorator`；2026-12-09 前 Boot 4 缺 `spring-boot-micrometer-tracing-brave`，实际是 noop tracer）在单跳同步 `<to>` 调用里丢失的排查过程，以及
 `camel-observation-starter` 依赖被整体移除的根因与代价，见
 **[docs/camel-observation-baggage-loss.md](docs/camel-observation-baggage-loss.md)**。`ProducerTemplate.send` 返回后读大响应 body 报
 `NoSuchFileException`（UoW 在返回前已结束并删除 stream cache 临时文件）的根因与修复，见

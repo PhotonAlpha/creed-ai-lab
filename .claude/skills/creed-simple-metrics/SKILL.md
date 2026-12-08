@@ -401,19 +401,31 @@ parameters that differ from httpd's defaults (so a short packet is not a missing
 New httpd server cert: `.support/httpd/issue-cert.sh` signs `creed-httpd` with the EXISTING CA —
 never rerun `CA-Generation.sh` just for it (that mints a new CA and breaks every other keystore).
 
-## Cookie whitelist (`CookieSanitizingFilter` + `CookieWhitelist`, `creed.cookie-whitelist.*`, 2026-12-02)
+## Cookie blacklist (`CookieSanitizingFilter` + `CookieBlacklist`, `creed.cookie-blacklist.*`, 2026-12-08)
 
-On `/camel/*`, just inside `AuditLoggingFilter` (which still logs the raw cookies). Non-whitelisted names (glob `*`/`?`,
+Was a whitelist (2026-12-02); a blacklist since 2026-12-08, asked for - the whitelist expired every sibling app's cookie
+on the host. On `/camel/*`, just inside `AuditLoggingFilter` (which still logs the raw cookies). Listed names (glob `*`/`?`,
 case-INsensitive by default, asked for - RFC 6265 names are case-sensitive, `ignore-case: false` matches exactly): dropped from the request (`getCookies()` AND a rebuilt `Cookie` header - camel-servlet
-and `PaymentStickyProcessor` read the header), expired in the browser, kept out of the response. Off by default (see
-HANDOFF landmine: cookies ignore ports). Traps, each found the hard way:
+and `PaymentStickyProcessor` read the header), expired in the browser, kept out of the response; everything else passes.
+Off by default. Traps, each found the hard way:
+- **Expiry budget = the headers the response leaves free** (2026-12-08, asked for: a proxy limits a response to 30
+  headers; a fixed cap still overflowed a response with 22 of its own). One cookie costs (expire-paths + context path) x
+  (1 + expire-domains) headers. The expiries are written at the **commit point** - the wrapper's first body byte
+  (stream AND writer), `flushBuffer`, `sendError`, all four `sendRedirect`s (Servlet 6.1's wrapper overrides each, so
+  each must be overridden), or the end of the chain - after counting the present header lines (every value; Tomcat's
+  `getHeaderNames` repeats names): `min(max-expiries-per-response, max-response-headers - reserved-headers - present)`.
+  Reserved (5) = what Tomcat adds only while committing (measured: Content-Length + Date, Content-Type when set). Whole
+  cookies only (a cheaper `__Host-` one may fill the gap), from a **rotating** start so a cookie whose expiry never takes
+  cannot starve the rest. Leftovers are not lost: the browser sends them again, they stay blocked, a later request
+  expires the next batch. Writing them up front (before the chain) is what this replaced - don't move them back, the
+  count would miss every business header. Nothing else counts response headers (`HttpHeaderSizeCheck` = bytes).
 - **The browser deletes a cookie only on an exact name + path + domain match**, and a `Cookie:` header carries none of
   that: expire on every `expire-paths` entry + the context path, host-only + each `expire-domains`. `__Host-` only
   `Path=/`, no Domain, `Secure`; `__Secure-` needs `Secure` - otherwise the browser ignores the expiry.
-- **Expiry headers go onto the raw response**: through the wrapper they would be dropped (their names are not
-  whitelisted). `setHeader("Set-Cookie", ..)` on the wrapper re-adds them.
-- **`JSESSIONID` is exempt** (`CookieWhitelist.SESSION_COOKIE`, 2026-12-02, asked for): never stripped, expired or
-  dropped. Before that the filter had to scrub the container's response after `getSession()` / `changeSessionId()` and
+- **Expiry headers go onto the raw response**: through the wrapper they would be dropped (their names are
+  blacklisted). Written at commit, so an earlier `setHeader("Set-Cookie", ..)` / `reset()` cannot wipe them.
+- **`JSESSIONID` is exempt** (`CookieBlacklist.SESSION_COOKIE`, 2026-12-02, asked for): never stripped, expired or
+  dropped, even when a blacklist glob matches it. Before that the filter had to scrub the container's response after `getSession()` / `changeSessionId()` and
   around the chain, because Tomcat adds the session cookie past every wrapper and REPLACES a same-named `Set-Cookie`
   (`addSessionCookieInternal` swallowed a `JSESSIONID=; Max-Age=0`) - only an embedded-Tomcat test showed it. All of
   that is gone; don't bring it back for other container-made cookies without that test.

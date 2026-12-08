@@ -31,7 +31,6 @@ spring:
   profiles:
     group:
       local: "prometheus"
-      metrics: "actuator"
     active: local
   config:
     import:
@@ -111,11 +110,13 @@ management:
       exposure:
 #        include: health,info,metrics,prometheus
         include: "*"
+  # Brave (spring-boot-micrometer-tracing-brave) builds the traceId: http.server.requests opens the span, an incoming
+  # traceparent continues the caller's trace, outbound hc5 calls send traceparent (W3C, Boot's default propagation).
+  # traceId/spanId reach the MDC whether or not the trace is sampled - sampling only decides recording / export, and
+  # nothing is exported (no Zipkin / OTLP reporter on the classpath).
   tracing:
     sampling:
-      # Trace every request (Boot defaults to 0.1 = 10%); 1.0 makes trace/span IDs show up in the
-      # logs on every call. Lower this in production.
-      probability: 1.0
+      probability: ${CREED_TRACING_SAMPLE_RATE:1.0}
   metrics:
     distribution:
       # Emit http_server_requests_seconds_bucket so the dashboard's HTTP latency panel can use
@@ -274,6 +275,7 @@ creed:
       - Vary
       - Content-Language
       - X-Request-Id
+      - traceId           # TracingFilter: Brave's trace id for the caller
   audit:
     legacy-filter:
       enabled: true
@@ -295,7 +297,9 @@ creed:
     # Ant-style path patterns whose RESPONSE BODY is not buffered/logged; the request (body included) and the
     # response's status line + headers are still logged. For bulk / large responses where only the headers matter.
     # To drop a path from the audit ENTIRELY use Logbook's own logbook.predicate.exclude (as /actuator/** above).
-    skip-paths: []
+    skip-paths:
+      - xxx
+      - bbb
     # Content-Type allow-list, applied in BOTH directions (case-insensitive prefix match, so
     # "application/json;charset=UTF-8" matches "application/json"):
     #   - request  side (requestCondition bean): a non-matching request with a body drops the WHOLE
@@ -455,11 +459,3 @@ resilience4j:
 #    instances:
 #      catalog-bulk-catalog-resource:
 #        failure-rate-threshold: 30
-
-otel:
-  logs:
-    exporter: none
-  metrics:
-    exporter: none
-  traces:
-    exporter: none
