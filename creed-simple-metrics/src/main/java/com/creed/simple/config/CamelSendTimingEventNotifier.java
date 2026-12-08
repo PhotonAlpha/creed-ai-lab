@@ -25,8 +25,9 @@ import org.springframework.stereotype.Component;
  * <p>Just a {@code @Component}: the classic {@code <camelContext>} factory bean discovers every
  * {@code EventNotifier} bean in the Spring registry and adds it to the management strategy.
  *
- * <p>Lines go to the {@code METRICS} named logger (see {@code logback-spring.xml}), i.e. the
- * {@code *-metrics.log} file, as single-line key=value records for easy scraping — alongside what
+ * <p>Lines go to the {@code METRICS.camel-send} logger (see {@code logback-spring.xml}): the {@code *-metrics.log} file
+ * through its parent {@code METRICS}, plus the console and the business log, next to the request's {@code CAMEL-AUDIT}
+ * line - single-line key=value records for easy scraping — alongside what
  * Micrometer already tags on {@code http.client.requests} for the RestClient side.
  *
  * <p>One event, ONE log call: a second {@code log.info} of the same line here once made every non-{@code direct:}
@@ -38,7 +39,11 @@ import org.springframework.stereotype.Component;
 @Component
 public class CamelSendTimingEventNotifier extends EventNotifierSupport {
 
-    private static final Logger METRICS = LoggerFactory.getLogger("METRICS");
+    /**
+     * A child of {@code METRICS}: {@code logback-spring.xml} gives it CONSOLE + BUSINESS, and additivity carries the same
+     * event on to the parent's metrics file. One call, one line in each place - never a second logger call.
+     */
+    private static final Logger METRICS = LoggerFactory.getLogger("METRICS.camel-send");
 
     @Override
     public boolean isEnabled(CamelEvent event) {

@@ -9,7 +9,7 @@
 | 层次 | 机制 | 类 / 配置 | 输出 |
 |---|---|---|---|
 | REST 请求整体(入站一次) | `SynchronizationAdapter` + `RoutePolicyFactory` | `RestApiAuditSynchronization` / `RestApiAuditRoutePolicyFactory` | 业务日志一行 `CAMEL-AUDIT GET /camel/api/x status=200 in 27ms` |
-| 每次出站 HTTPS 调用(route 内每个 `<to>`/`<toD>`、multicast/wireTap 分支、ProducerTemplate;只算目标是 `https` 的 camel-http 端点,含 `catalog-bulk:https://…`) | `EventNotifier`(`ExchangeSentEvent`) | `CamelSendTimingEventNotifier` | `METRICS` 具名 logger → `*-metrics.log` 单行 key=value |
+| 每次出站 HTTPS 调用(route 内每个 `<to>`/`<toD>`、multicast/wireTap 分支、ProducerTemplate;只算目标是 `https` 的 camel-http 端点,含 `catalog-bulk:https://…`) | `EventNotifier`(`ExchangeSentEvent`) | `CamelSendTimingEventNotifier` | `METRICS.camel-send` logger → 控制台 + 业务日志 + (父级 `METRICS`)`*-metrics.log`,各一行 key=value |
 | 每次 HTTP 网络往返(下游实例级) | hc5 `ExecChainHandler` ×3 | `LogbookHttpExecHandler`(完整审计)+ `ObservationExecChainHandler`(指标/trace)+ `CamelLoadBalancerAuditExecHandler`(LB 实例一行) | Logbook 审计块 + `httpcomponents.httpclient.request` timer + `LB resolved -> instance=...` |
 
 三层的信息不重叠:整体耗时(第 1 层)⊃ 各分支耗时(第 2 层,URI 还是 `catalog-resource` 逻辑名)
