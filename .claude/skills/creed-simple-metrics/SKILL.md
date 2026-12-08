@@ -214,6 +214,13 @@ Both `RoutePolicyFactory`s: discovered by `AbstractCamelContextFactoryBean` (`fi
 `servlet:` + "already done" property guard; exceptions thrown there are swallowed as a WARN, so a policy cannot reject a
 request. Mechanism, the two factories side by side, performance: same doc §3–5.
 
+**REST response time = layer 1, not an `EventNotifier`** (2026-12-08, measured): its callback runs in `doneUoW`, which
+camel-servlet calls AFTER `writeResponse` - elapsed covers marshalling + writing, status is read from the captured
+`HttpServletResponse` (`CamelHttpResponseCode` is null at completion on every route). `ExchangeCompletedEvent` fires per
+UoW - every multicast branch (same `servlet:` from-endpoint) and ProducerTemplate exchange too; `ExchangeSentEvent` per
+send. Statistics: `http_server_requests_seconds` (`CamelRestObservationConvention`). One event -> one log call
+(`CamelSendTimingEventNotifier` once logged each send twice, METRICS + class logger).
+
 Both `EventNotifier`/`RoutePolicyFactory` need no manual wiring — the classic `<camelContext>` factory
 bean auto-discovers every such bean in the Spring registry.
 

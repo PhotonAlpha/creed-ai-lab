@@ -15,6 +15,15 @@
 三层的信息不重叠:整体耗时(第 1 层)⊃ 各分支耗时(第 2 层,URI 还是 `catalog-resource` 逻辑名)
 ⊃ 实例级往返(第 3 层,`localhost:18081` + 纯网络耗时)。排查「慢在哪」时从上往下钻。
 
+**第 1 层的耗时和 status(2026-12-08 实测)**:camel-servlet 的 `CamelServlet.afterProcess` 先 `writeResponse`
+再 `doneUoW`,`onComplete`/`onFailure` 在 `doneUoW` 里跑 —— 所以 `in Nms` 含 JSON 序列化与写响应体,status
+是客户端真正拿到的那个:从入站时记下的 `HttpServletResponse.getStatus()` 读。以前读的 `CamelHttpResponseCode`
+在完成时每条路由都是 null(fetch-* 剥头),行里的 200/500 全是兜底值。统计(分位数、按 uri 聚合)不在这里:
+`http_server_requests_seconds` 已经覆盖 `/camel/api/*`(Boot 的观测 filter + `CamelRestObservationConvention`)。
+**别改成 `EventNotifier` 监听 `ExchangeCompletedEvent`**:每个 UoW 结束都发 —— multicast 每个分支(from-endpoint
+同样是 `servlet:`,一次 `/api/aggregate` 实测 4 个事件)、每个 ProducerTemplate exchange 都算;第 2 层的
+`ExchangeSentEvent` 也不行,它按「发送」计,`direct:` 之外每个 `<to>` 一条。
+
 ## 拦截点选型:为什么是这三种
 
 Camel 没有 RestClient 那样的 `ClientHttpRequestInterceptor` 概念,候选机制的取舍:
