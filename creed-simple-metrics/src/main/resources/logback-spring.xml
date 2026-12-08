@@ -78,6 +78,15 @@
 <!--        <appender-ref ref="CONSOLE"/>-->
     </logger>
 
+    <!-- 出站 HTTPS 调用耗时(CamelSendTimingEventNotifier 的 camel-send 行)也要在控制台/业务日志里看到,和同一请求的
+         CAMEL-AUDIT 行挨着。METRICS 的子 logger:这里的 CONSOLE + BUSINESS 各一行,additivity 再把同一事件交给父级
+         METRICS 落指标文件,父级 additivity=false 挡住 root。代码里只调一次 logger。
+         注意:若打开上面 METRICS 的 CONSOLE,camel-send 会在控制台出两行 —— 只需在一处挂 CONSOLE。 -->
+    <logger name="METRICS.camel-send" level="INFO">
+        <appender-ref ref="CONSOLE"/>
+        <appender-ref ref="BUSINESS"/>
+    </logger>
+
     <!-- ============ 文件:Logbook 审计日志 ============ -->
     <appender name="LOGBOOK_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
         <file>${LOGBOOK_FILE}.log</file>
@@ -95,7 +104,7 @@
 
     <!-- Logbook 审计量大、格式(splunk/json/http,见 application.yml logbook.format.style)与业务日志不同,
          独立落盘 + 独立滚动策略,且不回流业务文件(additivity=false)。AsyncAppender 把落盘/控制台 I/O
-         摘出请求热路径——LogbookHttpExecHandler 在 hc5 exec chain 里同步调用 sink.write(),不异步化的话
+         摘出请求热路径——LogbookInterceptors 在 hc5 exec chain 里同步调用 sink.write(),不异步化的话
          这段 I/O 直接算在下游调用耗时里。neverBlock=true 保证队列打满时丢日志而不是阻塞调用线程;
          discardingThreshold=0 关掉"队列超 80% 自动丢 TRACE/DEBUG/INFO"的默认行为——Logbook 全部走
          TRACE,默认阈值会把审计日志整体误伤,只有 neverBlock 兜底的整队列丢弃才是我们想要的降级方式。 -->
@@ -108,7 +117,7 @@
     </appender>
 
     <!-- Zalando Logbook writes audit blocks at TRACE on this logger; without this line the
-         request/response audit (servlet filter + hc5 LogbookHttpExecHandler) is silently off. -->
+         request/response audit (servlet filter + hc5 LogbookInterceptors) is silently off. -->
     <logger name="org.zalando.logbook" level="TRACE" additivity="false">
 <!--        <appender-ref ref="ASYNC_LOGBOOK"/>-->
         <appender-ref ref="BUSINESS"/>

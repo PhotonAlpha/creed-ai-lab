@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * {@code addExecInterceptorLast} (innermost, inside the retry exec), so it times each actual attempt.
  *
  * <p>The FULL request/response audit (headers, cookies, bodies, obfuscation) that used to live here
- * moved to Zalando Logbook ({@code LogbookHttpExecHandler} on the same builders; config under the
+ * moved to Zalando Logbook ({@code LogbookInterceptors} on the same builders; config under the
  * {@code logbook.*} keys) — this handler only keeps the piece Logbook cannot see: the resolved route.
  *
  * <p>Each line also carries the pool occupancy for {@code scope.route} and the whole pool

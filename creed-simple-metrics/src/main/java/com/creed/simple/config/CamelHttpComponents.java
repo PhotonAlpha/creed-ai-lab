@@ -20,7 +20,7 @@ import org.springframework.boot.context.properties.source.ConfigurationPropertyS
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
 import org.springframework.core.env.Environment;
 import org.zalando.logbook.Logbook;
-import org.zalando.logbook.httpclient5.LogbookHttpExecHandler;
+import com.creed.simple.web.logbook.LogbookInterceptors;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -128,10 +128,6 @@ public final class CamelHttpComponents {
                 // keep-alive, so idle connections are bounded by the pool evictor's max-idle-time
                 // (closeIdle), not by keep-alive
                 .setKeepAliveStrategy(DefaultConnectionKeepAliveStrategy.INSTANCE)
-                // Zalando Logbook: the FULL request/response audit (headers/cookies/bodies with
-                // obfuscation, `logbook.*` config). First per the Logbook docs, so it sees the
-                // message before other interceptors touch it.
-                .addExecInterceptorFirst("logbook", new LogbookHttpExecHandler(shared.logbook()))
                 // Apache's hc5 observation support: an `http.client.request` Observation (timer +
                 // trace propagation) per attempt — the camel-http twin of the RestClient's
                 // `http.client.requests`. Still placed right inside RETRY, so it times each
@@ -154,9 +150,13 @@ public final class CamelHttpComponents {
                 // plus route/total occupancy of THIS component's pool (sampled: creed.audit.pool-stats.*)
                 .addExecInterceptorLast("lbAudit", new PoolingHttpClientConnectionManagerAuditExecHandler(
                         pool, shared.poolStatsEvery(), shared.poolStatsSlowThreshold()));
+            // Zalando Logbook: the FULL request/response audit (headers/cookies/bodies with obfuscation, `logbook.*`
+            // config) as protocol interceptors run by MainClientExec, so the request half shows the headers hc5 adds -
+            // one block per attempt, only for calls that got a connection. Why and what it costs: LogbookInterceptors.
+            LogbookInterceptors.addTo(builder, shared.logbook());
             if (shared.circuitBreakers() != null) {
                 // per component x cluster, right OUTSIDE RETRY: one operation, retries included, is one call to the
-                // breaker; an open breaker rejects before anything is sent (Logbook, outermost, still sees it)
+                // breaker; an open breaker rejects before anything is sent - so Logbook (in MainClientExec) logs nothing
                 builder.addExecInterceptorBefore(ChainElement.RETRY.name(), "circuitBreaker",
                         new CircuitBreakerExecHandler(shared.circuitBreakers(), name));
             }

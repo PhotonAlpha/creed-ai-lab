@@ -6,9 +6,11 @@ import com.creed.simple.lb.PartnerProps;
 import io.micrometer.observation.ObservationRegistry;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClientBuilder;
 import org.apache.hc.client5.http.impl.classic.HttpClients;
 import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
 import org.apache.hc.core5.util.Timeout;
+import com.creed.simple.web.logbook.LogbookInterceptors;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.client.loadbalancer.LoadBalanced;
@@ -18,7 +20,6 @@ import org.springframework.http.client.ClientHttpRequestFactory;
 import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import org.zalando.logbook.Logbook;
-import org.zalando.logbook.httpclient5.LogbookHttpExecHandler;
 
 import java.time.Duration;
 
@@ -53,7 +54,7 @@ public class CookieRelayRestClientConfiguration {
                 .setConnectionRequestTimeout(Timeout.ofMilliseconds(props.http().connectionRequestTimeout().toMillis()))
                 .setResponseTimeout(Timeout.ofMilliseconds(props.http().responseTimeout().toMillis()))
                 .build();
-        CloseableHttpClient httpClient = HttpClients.custom()
+        HttpClientBuilder builder = HttpClients.custom()
                 .setConnectionManager(clusterHttpConnectionManager)
                 .setConnectionManagerShared(true)
                 // keep-alive lives on the client, not the pool — reuse the pool's cap
@@ -61,13 +62,12 @@ public class CookieRelayRestClientConfiguration {
                 .setDefaultRequestConfig(requestConfig)
                 // The relay forwards the Cookie header BY HAND — that is the whole point of the demo.
                 .disableCookieManagement()
-                // Logbook audits the wire including the hand-built Cookie header this demo is about.
-                .addExecInterceptorFirst("logbook", new LogbookHttpExecHandler(logbook))
                 // One-line LB-resolved-instance log, same as the camel-http component; pool stats
                 // reflect the shared clusterHttpConnectionManager this client rides on.
                 .addExecInterceptorLast("lbAudit", new PoolingHttpClientConnectionManagerAuditExecHandler(
-                        clusterHttpConnectionManager, poolStatsEvery, poolStatsSlowThreshold))
-                .build();
+                        clusterHttpConnectionManager, poolStatsEvery, poolStatsSlowThreshold));
+        // Logbook audits the wire including the hand-built Cookie header this demo is about (LogbookInterceptors).
+        CloseableHttpClient httpClient = LogbookInterceptors.addTo(builder, logbook).build();
         return new HttpComponentsClientHttpRequestFactory(httpClient);
     }
 

@@ -1,7 +1,7 @@
 # Logbook 生产化调优:开关清单、内容类型过滤的方向差异、零缓冲策略与异步落盘
 
-`creed-simple-metrics` 用 Zalando Logbook 做**入站(servlet filter)+ 出站(两个 hc5
-`LogbookHttpExecHandler`)双向审计**。默认形态是调试用的(全量 body、多行块、同步落盘),本文记录把它
+`creed-simple-metrics` 用 Zalando Logbook 做**入站(servlet filter)+ 出站(hc5
+协议拦截器 `LogbookInterceptors`)双向审计**。默认形态是调试用的(全量 body、多行块、同步落盘),本文记录把它
 调到生产可用所做的全部改动,以及每处**为什么只能落在那一层**。审计三层设计的整体视角见
 [camel-audit-observability.md](camel-audit-observability.md);本文只聚焦 Logbook 这一层的生产化。
 
@@ -44,6 +44,7 @@ logbook:
 creed:
   logbook:
     skip-paths: []                 # Ant 模式路径黑名单,在 condition 里叠加(高流量/无意义路径整条跳过)
+    response-body-skip-paths: []   # 只去响应 body:请求行+头+body、响应状态+头照打(ContentAwareBodyStrategy)
     allowed-content-types: [application/json]   # 内容类型白名单,请求+响应两个方向都用(见下节)
     body-on-error:
       enabled: false               # 生产建 true:响应 body 只在 status>=minimum-status 时缓冲/记录
@@ -51,6 +52,69 @@ creed:
     # strategy.enabled: true       # (默认 true)本模块接管 Strategy;设 false 回退 Logbook 内置策略
     # request-condition.enabled: true  # (默认 true)本模块接管 condition;设 false 回退 $ -> true
 ```
+
+## 按路径:整条跳过 vs 只去响应 body(2026-12-08 实测)
+
+| 配置 | 判定位置 | 匹配到时打印什么 |
+|---|---|---|
+| `creed.logbook.skip-paths` | `requestCondition`(= `Logbook.condition()`,发请求前) | **什么都不打**:请求、响应,头和 body 全没有 |
+| `creed.logbook.response-body-skip-paths` | `ContentAwareBodyStrategy.process(request, response)` | 请求行 + 请求头 + 请求 body,响应状态 + 响应头;**只有响应 body 不缓冲、不打印** |
+
+两者都是 Ant 模式,匹配 `HttpRequest.getPath()`。本模块 `logbook.filter.enabled: off`,Logbook 只审计**出站 hc5
+调用**(入站由 `AuditLoggingFilter` 记),所以 path 是下游请求的路径(含下游 context path):tutorial API-3 调
+`https://localhost:8096/simple/mock/remote/fx-rate`,对应 `/simple/mock/remote/**`;fetch-catalog 是 `/api/catalog/**`。
+
+实测 `POST /camel/api/v1/orders/quote`(出站调 fx-rate):不配 → 完整一块(含响应 body);
+`response-body-skip-paths=/simple/mock/remote/**` → 同一块,只少响应 body 那一行;`skip-paths=` 同值 → 这次调用
+Logbook 一行没有。出站请求那半块的 header 见下节。
+
+## 入站 `LogbookFilter` 在过滤器链里的位置(2026-12-08 实测)
+
+Logbook 自己的自动配置把 `logbookFilter` 注册在 `Ordered.LOWEST_PRECEDENCE`,**没有调顺序的属性**。它的 bean
+是 `@ConditionalOnMissingBean(name = "logbookFilter")`,所以 `LogbookServletFilterConfiguration` 用同名 bean
+接管,构造方式和自动配置一致(form-request mode、async listener wrapper、REQUEST + ASYNC),顺序和路径改成可配:
+
+| 属性 | 默认 | 说明 |
+|---|---|---|
+| `logbook.filter.enabled` | `off` | 打开后才注册(入站 `/camel/*` 平时由 `AuditLoggingFilter` 记) |
+| `creed.logbook.filter.order` / `CREED_LOGBOOK_FILTER_ORDER` | `2` | 紧跟 `TracingFilter`(`@Order(1)`) |
+| `creed.logbook.filter.url-patterns` / `CREED_LOGBOOK_FILTER_URL_PATTERNS` | `/*` | 如 `/camel/*` |
+
+实际执行顺序是请求进行中用 `jcmd Thread.print` 看调用栈得到的,由外到内。`/actuator/mappings` 的
+`servletFilters` 列表不按顺序排,不能拿来判断:
+
+`AuditLoggingFilter`(MIN)→ `CharacterEncodingFilter`(MIN)→ `ServerHttpObservationFilter`(MIN+1)→ otel
+`WebMvcTelemetryProducingFilter`(MIN+1)→ `CookieSanitizingFilter`(MIN+10)→ `HeaderWhitelistFilter`(MIN+11)→
+`FormContentFilter`(-9900)→ `RequestContextFilter`(-105)→ `TracingFilter`(1)→ **`logbookFilter`(2)**→
+`Base64FileMultipartFilter`(MAX)
+
+- **放在 `TracingFilter` 之后**(order ≥ 2),Logbook 那行才带 traceId:`TracingFilter` 把它放进 MDC。实测
+  order=2 时 `Incoming Request`/`Outgoing Response` 两行都有 `[app,traceId,spanId]`。
+- **放在白名单之后**(> MIN+11),记的是路由真正收到的头和 cookie。要审计**原始**请求,就放在
+  `CookieSanitizingFilter` 之前(< MIN+10)。实测 `-2147483639` 落在 otel 和 `CookieSanitizingFilter` 之间,
+  这时 traceId 没了。
+- **同一个 order 值谁先谁后没有保证**,要选一个空着的值。
+
+## 出站审计挂在哪:协议拦截器,不是 exec handler(2026-12-08 实测)
+
+以前是 `LogbookHttpExecHandler` + `addExecInterceptorFirst`(Logbook 文档的写法),请求那半块只有 Camel 自己带的头,
+常常一个都没有。原因在 hc5 5.6:`Host`、`Content-Length`、`Content-Type`、`User-Agent`、`Connection`、`Cookie` 是
+**MainClientExec**(exec 链最里面、真正写请求的那一环)跑协议拦截器时才加的 —— exec handler 放在链上任何位置都看不到;
+挪到 PROTOCOL 之后也只多出 COMPRESS 加的 `Accept-Encoding`(`LogbookInterceptorsTest` 先这样失败过)。
+
+现在三处出站 client(camel-http 组件、cookie-relay RestClient、tutorial 的 `@HttpExchange`)都走
+`LogbookInterceptors.addTo(builder, logbook)`:`LogbookHttpRequestInterceptor` 用 `addRequestInterceptorLast`(排在
+hc5 自带拦截器之后,头已齐)+ `LogbookHttpResponseInterceptor(decompressResponse=true)`。代价,对比原来的最外层:
+
+- **按尝试记**:503 重试、跟随重定向,每次尝试一块(原来一次操作一块,只有最终结果)。
+- **拿到连接的调用才有记录**:MainClientExec 在 CONNECT 之后 —— 连接拒绝、连接超时、等池超时、熔断打开都**没有**
+  Logbook 块(异常照样到路由 / CAMEL-AUDIT / lbAudit);响应超时仍有请求块、没有响应块。
+- **响应在 COMPRESS 解压之前被看到**:gzip/x-gzip 由 Logbook 自己解一份用于打印;其它编码(deflate、br)
+  `ContentAwareBodyStrategy` 不缓冲 body。调用方拿到的仍是 COMPRESS 解压后的内容。
+
+实测(tutorial API-3 调 fx-rate)请求半块现在是:`Accept-Encoding: gzip, deflate, x-gzip`、`Connection`、
+`Content-Length: 203`、`Content-Type: application/json`、`Host: localhost:8096`、`User-Agent: Apache-HttpClient/5.6.4`。
+打印的 body 是压成一行的 JSON,线上的是模板渲染的多行版本(203 字节),所以和 `Content-Length` 对不上是正常的。
 
 ## 请求 vs 响应内容类型过滤:同一个白名单,两种效果
 
@@ -78,7 +142,7 @@ creed:
 大响应照样吃内存/延迟。
 
 `ContentAwareBodyStrategy` 把判断放在 **`process(request, response)`**(第 3 步),按 `Strategy` 契约它在
-响应 body 读取**之前**触发。而本模块用的 hc5 classic 集成(`LogbookHttpExecHandler`)在这一步 status
+响应 body 读取**之前**触发。而本模块用的 hc5 classic 集成(hc5 拦截器(`LogbookInterceptors`))在这一步 status
 line / headers 已经到手、entity 还没消费,所以 `getStatus()` 和 `getContentType()` 都可靠——被拒的
 body **一次都不缓冲**,是真正的零成本跳过。
 
@@ -94,7 +158,7 @@ body **一次都不缓冲**,是真正的零成本跳过。
 
 ## 输出通道:独立文件 + 异步,不阻塞 HTTP 线程(`logback-spring.xml`)
 
-`LogbookHttpExecHandler` 在 hc5 exec chain 里是**同步**调 `sink.write()` 的——不异步化,这段落盘/格式化
+hc5 拦截器(`LogbookInterceptors`) 在 hc5 exec chain 里是**同步**调 `sink.write()` 的——不异步化,这段落盘/格式化
 I/O 直接算进下游调用耗时。所以给 `org.zalando.logbook` logger 单独配了:
 
 - **`LOGBOOK_FILE`**:独立 rolling 文件(`${appName}-logbook.log`)+ 独立滚动策略(50MB/15 份/2GB 上限),
@@ -145,5 +209,5 @@ traceId 负责跨服务串联。
 
 - **审计"是谁"**:纯报文缺主体信息,注册 `AttributeExtractor`(如 `JwtFirstMatchingClaimExtractor` 提取
   JWT `sub`/`client_id`),让审计行直接回答"哪个客户端在何时调了什么"。
-- **出站范围**:只给业务 hc5 client 挂 `LogbookHttpExecHandler`,health-check 独立池**不挂**,否则每轮
+- **出站范围**:只给业务 hc5 client 挂 hc5 拦截器(`LogbookInterceptors`),health-check 独立池**不挂**,否则每轮
   探活都刷审计(业务/探活双池隔离正好方便这一点)。

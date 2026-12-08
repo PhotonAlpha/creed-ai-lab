@@ -188,8 +188,8 @@ pitfalls, hc5 entity-is-a-one-shot-stream lesson). Summary:
 | Layer | Mechanism | Class | Output |
 |---|---|---|---|
 | REST request overall | `SynchronizationAdapter` + `RoutePolicyFactory` | `RestApiAuditRoutePolicyFactory`/`RestApiAuditSynchronization` — attaches once per inbound `servlet:` exchange (idempotent via exchange property), captures method/URI *before* `fetch-*` routes strip `CamelHttp*` headers | `CAMEL-AUDIT GET /camel/api/x status=200 in 27ms` |
-| Every send (`<to>`, multicast/wireTap branch, ProducerTemplate) | `EventNotifier` on `ExchangeSentEvent` | `CamelSendTimingEventNotifier` — skips `direct:` (in-JVM glue, already counted in the outer send) | `*-metrics.log` single-line `camel-send endpoint=... timeMs=...` |
-| Every HTTP network round-trip | hc5 `ExecChainHandler` ×3 via `CamelHttpComponents.configure` | `LogbookHttpExecHandler` (full audit, outermost) → `ObservationExecChainHandler` (Micrometer timer + trace propagation) → `CamelLoadBalancerAuditExecHandler` (innermost — logs the LB-resolved instance, the one thing Logbook/Observation can't see) | Logbook block + `httpcomponents.httpclient.request` + `LB resolved -> instance=...` |
+| Every outbound HTTPS call (`<to>`/`<toD>`, multicast/wireTap branch, ProducerTemplate) | `EventNotifier` on `ExchangeSentEvent` | `CamelSendTimingEventNotifier` — only camel-http endpoints whose target is `https` (`isHttps`: `HttpCommonEndpoint` + URI scheme, so `catalog-bulk:https://` counts); `direct:`/`bean:`/`freemarker:` glue is skipped. NOT `ExchangeCompletedEvent`: a route `<to https>` has no exchange of its own | `camel-send endpoint=... timeMs=...` on logger `METRICS.camel-send`: console + business log (its own appenders) + `*-metrics.log` (parent `METRICS`, additivity) — one call, one line each; never also hang CONSOLE on `METRICS` |
+| Every HTTP network round-trip | hc5 exec handlers + Logbook protocol interceptors via `CamelHttpComponents.configure` | `ObservationClassicExecInterceptor` (right inside RETRY: Micrometer timer + trace propagation) → `lbAudit` (innermost exec handler — logs the LB-resolved instance) → Logbook (`LogbookInterceptors`: request interceptor LAST + response interceptor, run by MainClientExec — the full audit, with the headers hc5 adds; per attempt, only calls that got a connection) | Logbook block + `httpcomponents.httpclient.request` + `LB resolved -> instance=...` |
 
 ### The original REST request in every processor (`config/OriginalRequestRoutePolicyFactory`)
 
@@ -214,6 +214,13 @@ Both `RoutePolicyFactory`s: discovered by `AbstractCamelContextFactoryBean` (`fi
 `servlet:` + "already done" property guard; exceptions thrown there are swallowed as a WARN, so a policy cannot reject a
 request. Mechanism, the two factories side by side, performance: same doc §3–5.
 
+**REST response time = layer 1, not an `EventNotifier`** (2026-12-08, measured): its callback runs in `doneUoW`, which
+camel-servlet calls AFTER `writeResponse` - elapsed covers marshalling + writing, status is read from the captured
+`HttpServletResponse` (`CamelHttpResponseCode` is null at completion on every route). `ExchangeCompletedEvent` fires per
+UoW - every multicast branch (same `servlet:` from-endpoint) and ProducerTemplate exchange too; `ExchangeSentEvent` per
+send. Statistics: `http_server_requests_seconds` (`CamelRestObservationConvention`). One event -> one log call
+(`CamelSendTimingEventNotifier` once logged each send twice, METRICS + class logger).
+
 Both `EventNotifier`/`RoutePolicyFactory` need no manual wiring — the classic `<camelContext>` factory
 bean auto-discovers every such bean in the Spring registry.
 
@@ -234,6 +241,16 @@ it (its `logbook.predicate.*` only has path/method fields). Two extension beans 
   decision is in `process(...)` so it's a genuine buffering skip, not a suppressed log line (unlike every
   built-in Logbook strategy, which only overrides `write()` after both bodies are already buffered).
 
+- **Path lists, two effects** (2026-12-08, measured): `creed.logbook.skip-paths` = no audit at all for the call;
+  `creed.logbook.response-body-skip-paths` = audited (request + headers + body, response status + headers), response
+  body never buffered (decided in `ContentAwareBodyStrategy.process` from the request path). Both match the DOWNSTREAM
+  path: `logbook.filter.enabled: off`, Logbook audits only outbound hc5 calls here.
+- **Inbound `LogbookFilter` order** (2026-12-08, measured with a thread dump): Logbook pins `logbookFilter` at
+  LOWEST_PRECEDENCE with no property. `LogbookServletFilterConfiguration` (only with `logbook.filter.enabled=true`)
+  replaces it by bean name, with `creed.logbook.filter.order` (default 2 = right after `TracingFilter` @Order(1), so the
+  line has the traceId) and `creed.logbook.filter.url-patterns`. `/actuator/mappings` lists filters UNORDERED, so read
+  the order from a thread dump of an in-flight request.
+
 Output goes to a dedicated `${appName}-logbook.log` behind an `AsyncAppender` (`neverBlock=true`,
 `discardingThreshold=0`) so audit I/O never blocks the synchronous hc5 call thread. Full knob list,
 verification steps, and the request-vs-response asymmetry rationale: `docs/logbook-production-tuning.md`.
@@ -245,6 +262,14 @@ request) is a Brave `SingleBaggageField.local` — it lives only in the current 
 rides an HTTP header. This is deliberate (curl with no propagation headers still gets a real, connected
 trace id), but it means the value only survives where something correctly threads Brave's ambient
 `CurrentTraceContext` — **not** wherever a library builds its own parent-span lookup.
+
+**Tracing was a no-op until 2026-12-08** (`noopTracer` in `/actuator/beans`): Boot 4.1 needs
+`spring-boot-micrometer-tracing-brave` besides the bridge. Before it, every trace id in the logs was TracingFilter's
+`MDC.put` (a plain ThreadLocal, lost on any pool thread) and `correlationTraceId` was never set.
+**`CompletableFuture` (measured)**: `runAsync(r)` / `thenRunAsync(r)` without an executor run on the common pool and
+lose the trace; pass a propagating executor to EVERY `*Async` stage - `aggregatePoolA`/`notificationPoolB`
+(`TaskDecorator`: child span), `ContextExecutorService.wrap(pool, snapshotFactory::captureAll)` (same span) - or wrap
+the task on the calling thread: `ContextSnapshotFactory.builder().build().captureAll().wrap(r)`.
 
 Two real breaks from this, both documented in depth:
 
@@ -478,7 +503,7 @@ The camel-http pools' gauges (`PooledHttpComponent.bindTo`) now come from **`com
 
 The request observation is migrated too: `ObservationExecChainHandler` → **`new ObservationClassicExecInterceptor(observationRegistry, ObservingOptions.DEFAULT)`** from `httpclient5-observation` (needs `httpclient5` 5.6.4, pinned in the root pom).
 
-**Constructed directly, deliberately not via `HttpClientObservationSupport.enable(builder, …)`.** That helper installs everything with `addExecInterceptorFirst`, which would break this module's exec chain in two ways: it moves the observation *outside* RETRY — silently changing it from per-attempt to per-operation timing, and decoupling it from what `CamelLoadBalancerAuditExecHandler` logs per attempt — and it also binds its own `ConnPoolMeters`, duplicating pool gauges under Apache names alongside the `ConnectionPoolMetrics` ones the dashboards use. Constructing the interceptor keeps the documented ordering: Logbook outermost, observation right inside RETRY, `lbAudit` innermost.
+**Constructed directly, deliberately not via `HttpClientObservationSupport.enable(builder, …)`.** That helper installs everything with `addExecInterceptorFirst`, which would break this module's exec chain in two ways: it moves the observation *outside* RETRY — silently changing it from per-attempt to per-operation timing, and decoupling it from what `CamelLoadBalancerAuditExecHandler` logs per attempt — and it also binds its own `ConnPoolMeters`, duplicating pool gauges under Apache names alongside the `ConnectionPoolMetrics` ones the dashboards use. Constructing the interceptor keeps the documented ordering: observation right inside RETRY, `lbAudit` innermost exec handler. (Logbook is not an exec handler any more - `LogbookInterceptors`, 2026-12-08: in hc5 5.6 `Host`/`Content-Length`/`User-Agent` are added by MainClientExec's protocol interceptors, which no exec handler position can see; `LogbookInterceptorsTest` pins it.)
 
 **Meter/span rename**: the Observation is now `http.client.request` (was `httpcomponents.httpclient.request`), so Prometheus shows `http_client_request_seconds*`. Nothing in `monitoring/` queried the old name — checked before the change. Do not confuse it with Spring's RestClient `http.client.requests` (plural), which this module also emits.
 

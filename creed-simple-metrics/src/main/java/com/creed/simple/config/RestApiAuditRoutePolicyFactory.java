@@ -4,6 +4,7 @@ import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
 import org.apache.camel.NamedNode;
 import org.apache.camel.Route;
+import org.apache.camel.http.common.HttpMessage;
 import org.apache.camel.spi.RoutePolicy;
 import org.apache.camel.spi.RoutePolicyFactory;
 import org.apache.camel.support.RoutePolicySupport;
@@ -44,7 +45,11 @@ public class RestApiAuditRoutePolicyFactory implements RoutePolicyFactory {
             if (query != null && !query.isEmpty()) {
                 uri = uri + "?" + query;
             }
-            exchange.getExchangeExtension().addOnCompletion(new RestApiAuditSynchronization(method, uri));
+            // The servlet response, held for its status: the IN message is an HttpMessage only now - a processor may
+            // replace it before completion (measured: /api/hello's bean leaves no HttpMessage behind).
+            HttpMessage http = exchange.getIn(HttpMessage.class);
+            exchange.getExchangeExtension().addOnCompletion(
+                    new RestApiAuditSynchronization(method, uri, http != null ? http.getResponse() : null));
         }
     };
 

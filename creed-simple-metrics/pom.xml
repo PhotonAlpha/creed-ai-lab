@@ -164,6 +164,15 @@
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-tracing-bridge-brave</artifactId>
         </dependency>
+        <!-- Boot 4.1 split Brave's auto-configuration (BraveAutoConfiguration: Tracing, Tracer, CurrentTraceContext,
+             baggage + the CorrelationScopeDecorator TracingConfig customises) out of spring-boot-micrometer-tracing.
+             Without it the bridge above is inert and NoopTracerAutoConfiguration supplies the Tracer: no span, no
+             baggage, correlationTraceId never set, and nothing for ContextExecutorService / ContextPropagatingTaskDecorator
+             to carry onto pool threads - only TracingFilter's hand-written MDC traceId shows, on the request thread. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-micrometer-tracing-brave</artifactId>
+        </dependency>
         <!-- ContextExecutorService/ContextSnapshot: carries the Observation scope (and with it the
              Brave span + local baggage -> MDC) onto the ProducerTemplate async executor threads.
              Already transitive via micrometer-tracing; declared because CamelConfig compiles against it. -->

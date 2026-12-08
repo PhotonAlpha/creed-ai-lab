@@ -88,4 +88,38 @@ class ContentAwareBodyStrategyTest {
         ContentAwareBodyStrategy strategy = new ContentAwareBodyStrategy(List.of("application/json"), false, 500);
         assertThat(process(strategy)).isSameAs(buffered);
     }
+
+    @Test
+    void responseBodySkipPathDropsTheBodyEvenForAnAllowedJsonResponse() throws IOException {
+        wire(200, "application/json");
+        when(request.getPath()).thenReturn("/api/catalog/items");
+        ContentAwareBodyStrategy strategy =
+                new ContentAwareBodyStrategy(List.of("application/json"), false, 500, List.of("/api/catalog/**"));
+        assertThat(process(strategy)).isSameAs(skipped);
+    }
+
+    @Test
+    void otherPathsKeepTheirBody() throws IOException {
+        wire(200, "application/json");
+        when(request.getPath()).thenReturn("/api/order/items");
+        ContentAwareBodyStrategy strategy =
+                new ContentAwareBodyStrategy(List.of("application/json"), false, 500, List.of("/api/catalog/**"));
+        assertThat(process(strategy)).isSameAs(buffered);
+    }
+
+    @Test
+    void anEncodingLogbookCannotDecodeIsNeverBuffered() throws IOException {
+        wire(200, "application/json");
+        when(response.getHeaders()).thenReturn(org.zalando.logbook.HttpHeaders.of("Content-Encoding", "deflate"));
+        ContentAwareBodyStrategy strategy = new ContentAwareBodyStrategy(List.of("application/json"), false, 500);
+        assertThat(process(strategy)).isSameAs(skipped);
+    }
+
+    @Test
+    void gzipIsBufferedLogbookDecodesItsOwnCopy() throws IOException {
+        wire(200, "application/json");
+        when(response.getHeaders()).thenReturn(org.zalando.logbook.HttpHeaders.of("Content-Encoding", "gzip"));
+        ContentAwareBodyStrategy strategy = new ContentAwareBodyStrategy(List.of("application/json"), false, 500);
+        assertThat(process(strategy)).isSameAs(buffered);
+    }
 }

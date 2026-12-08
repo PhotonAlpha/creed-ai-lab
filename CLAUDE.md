@@ -125,6 +125,11 @@ that silently isn't auto-configured.
 
 - **`spring-boot-starter-actuator` no longer brings tracing.** Add `spring-boot-micrometer-tracing`
   or nothing injects `io.micrometer.tracing.Tracer` and the context fails at startup.
+- **`spring-boot-micrometer-tracing` + a `micrometer-tracing-bridge-*` is still a no-op Tracer.** The bridge's
+  auto-configuration is its own module: `spring-boot-micrometer-tracing-brave` (`BraveAutoConfiguration`) /
+  `spring-boot-micrometer-tracing-opentelemetry`. Nothing fails — `NoopTracerAutoConfiguration` fills in, spans and
+  baggage are empty, and context propagation onto pool threads has nothing to carry (creed-simple-metrics ran so until
+  2026-12-08). Check: `/actuator/beans` must not show `noopTracer`.
 - **`spring-boot-starter-test` no longer bundles MockMvc / TestRestTemplate.** Add
   `spring-boot-starter-webmvc-test` and/or `spring-boot-resttestclient` (or
   `spring-boot-starter-test-classic` for the old all-in-one behaviour).
