@@ -1,6 +1,5 @@
 package com.creed.simple.config;
 
-import lombok.extern.slf4j.Slf4j;
 import org.apache.camel.Exchange;
 import org.apache.camel.spi.CamelEvent;
 import org.apache.camel.support.EventNotifierSupport;
@@ -21,9 +20,14 @@ import org.springframework.stereotype.Component;
  * <p>Lines go to the {@code METRICS} named logger (see {@code logback-spring.xml}), i.e. the
  * {@code *-metrics.log} file, as single-line key=value records for easy scraping — alongside what
  * Micrometer already tags on {@code http.client.requests} for the RestClient side.
+ *
+ * <p>One event, ONE log call: a second {@code log.info} of the same line here once made every non-{@code direct:}
+ * send look like it fired twice (metrics file + business log, both lines on the console when the {@code METRICS}
+ * logger's CONSOLE appender-ref is switched on). Camel emits exactly one {@code ExchangeSentEvent} per send — the
+ * {@code <camelContext>} factory bean registers the notifier once and skips duplicates. Console output is a
+ * {@code logback-spring.xml} switch, not a second logger.
  */
 @Component
-@Slf4j
 public class CamelSendTimingEventNotifier extends EventNotifierSupport {
 
     private static final Logger METRICS = LoggerFactory.getLogger("METRICS");
@@ -43,13 +47,6 @@ public class CamelSendTimingEventNotifier extends EventNotifierSupport {
         Exchange exchange = sent.getExchange();
         Integer status = exchange.getMessage().getHeader(Exchange.HTTP_RESPONSE_CODE, Integer.class);
         METRICS.info("camel-send endpoint={} status={} timeMs={} failed={} fromRoute={} exchangeId={}",
-                URISupport.sanitizeUri(uri),
-                status != null ? status : "-",
-                sent.getTimeTaken(),
-                exchange.isFailed(),
-                exchange.getFromRouteId(),
-                exchange.getExchangeId());
-        log.info("camel-send endpoint={} status={} timeMs={} failed={} fromRoute={} exchangeId={}",
                 URISupport.sanitizeUri(uri),
                 status != null ? status : "-",
                 sent.getTimeTaken(),
