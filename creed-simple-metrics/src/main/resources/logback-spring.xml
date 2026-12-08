@@ -104,7 +104,7 @@
 
     <!-- Logbook 审计量大、格式(splunk/json/http,见 application.yml logbook.format.style)与业务日志不同,
          独立落盘 + 独立滚动策略,且不回流业务文件(additivity=false)。AsyncAppender 把落盘/控制台 I/O
-         摘出请求热路径——LogbookHttpExecHandler 在 hc5 exec chain 里同步调用 sink.write(),不异步化的话
+         摘出请求热路径——LogbookInterceptors 在 hc5 exec chain 里同步调用 sink.write(),不异步化的话
          这段 I/O 直接算在下游调用耗时里。neverBlock=true 保证队列打满时丢日志而不是阻塞调用线程;
          discardingThreshold=0 关掉"队列超 80% 自动丢 TRACE/DEBUG/INFO"的默认行为——Logbook 全部走
          TRACE,默认阈值会把审计日志整体误伤,只有 neverBlock 兜底的整队列丢弃才是我们想要的降级方式。 -->
@@ -117,7 +117,7 @@
     </appender>
 
     <!-- Zalando Logbook writes audit blocks at TRACE on this logger; without this line the
-         request/response audit (servlet filter + hc5 LogbookHttpExecHandler) is silently off. -->
+         request/response audit (servlet filter + hc5 LogbookInterceptors) is silently off. -->
     <logger name="org.zalando.logbook" level="TRACE" additivity="false">
 <!--        <appender-ref ref="ASYNC_LOGBOOK"/>-->
         <appender-ref ref="BUSINESS"/>

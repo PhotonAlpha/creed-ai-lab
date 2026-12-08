@@ -16,7 +16,7 @@ import java.util.function.Predicate;
 
 /**
  * Production-tuning extension points for the shared Zalando Logbook instance — used by both the
- * inbound servlet filter and the two hc5 {@code LogbookHttpExecHandler}s ({@code CamelConfig} /
+ * inbound servlet filter and the two hc5 {@code LogbookInterceptors} ({@code CamelConfig} /
  * {@code CookieRelayRestClientConfiguration}). Both beans below hook into
  * {@code LogbookAutoConfiguration}'s {@code @ConditionalOnMissingBean} extension points, so defining
  * them here backs off every property-driven default the auto-configuration would otherwise create.

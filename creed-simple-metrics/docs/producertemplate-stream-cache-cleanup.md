@@ -46,7 +46,7 @@ org.apache.camel.TypeConversionException: Error during type conversion from type
 1. **Camel 4 默认不落盘。** `spoolEnabled` 默认 `false`;只写 `<streamCaching spoolThreshold="131072"/>`
    不会产生任何临时文件,大响应全部留在内存(`DefaultStreamCachingStrategy.java:410`:
    `if (spoolEnabled && (spoolThreshold > 0 || ...))`)。必须显式 `spoolEnabled="true"`。
-2. **Logbook 会把 JSON 响应"去流化"。** 出站 hc5 链上的 `LogbookHttpExecHandler` 对需要记录 body 的响应
+2. **Logbook 会把 JSON 响应"去流化"。** 出站 hc5 链上的 Logbook hc5 拦截器(`LogbookInterceptors`) 对需要记录 body 的响应
    调 `HttpEntities.copy(entity)` 并 `setEntity(ByteArrayEntity)`(`RemoteResponse.java:97`)。
    `ByteArrayEntity.isStreaming() == false`,而 camel-http 只对 `isStreaming()` 的 entity 做 stream
    caching(`HttpProducer.java:569`),否则原样返回 `ByteArrayInputStream`。本模块

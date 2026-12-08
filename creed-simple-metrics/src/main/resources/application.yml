@@ -136,7 +136,7 @@ management:
         http.client.requests: 10s
 
 # Zalando Logbook: request/response audit for BOTH directions — the auto-registered servlet
-# filter (inbound /camel/*, replaces the legacy AuditLoggingFilter) and the LogbookHttpExecHandler
+# filter (inbound /camel/*, replaces the legacy AuditLoggingFilter) and the LogbookInterceptors
 # on the two hc5 clients (downstream calls, see CamelConfig / CookieRelayRestClientConfiguration).
 # Lines go to the `org.zalando.logbook.Logbook` logger at TRACE, routed to its own async appender —
 # see logback-spring.xml's ASYNC_LOGBOOK. Extra tuning beyond plain properties (the request condition,

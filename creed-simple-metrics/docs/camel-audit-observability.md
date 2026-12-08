@@ -10,7 +10,7 @@
 |---|---|---|---|
 | REST 请求整体(入站一次) | `SynchronizationAdapter` + `RoutePolicyFactory` | `RestApiAuditSynchronization` / `RestApiAuditRoutePolicyFactory` | 业务日志一行 `CAMEL-AUDIT GET /camel/api/x status=200 in 27ms` |
 | 每次出站 HTTPS 调用(route 内每个 `<to>`/`<toD>`、multicast/wireTap 分支、ProducerTemplate;只算目标是 `https` 的 camel-http 端点,含 `catalog-bulk:https://…`) | `EventNotifier`(`ExchangeSentEvent`) | `CamelSendTimingEventNotifier` | `METRICS.camel-send` logger → 控制台 + 业务日志 + (父级 `METRICS`)`*-metrics.log`,各一行 key=value |
-| 每次 HTTP 网络往返(下游实例级) | hc5 `ExecChainHandler` ×3 | `LogbookHttpExecHandler`(完整审计)+ `ObservationExecChainHandler`(指标/trace)+ `CamelLoadBalancerAuditExecHandler`(LB 实例一行) | Logbook 审计块 + `httpcomponents.httpclient.request` timer + `LB resolved -> instance=...` |
+| 每次 HTTP 网络往返(下游实例级) | hc5 exec handler ×2 + Logbook 协议拦截器 | Logbook(`LogbookInterceptors`:请求拦截器挂最后 + 响应拦截器,在 MainClientExec 里跑,完整审计含 hc5 自加的头;按尝试记,拿到连接的调用才有)+ `ObservationClassicExecInterceptor`(指标/trace)+ `lbAudit`(LB 实例一行) | Logbook 审计块 + `httpcomponents.httpclient.request` timer + `LB resolved -> instance=...` |
 
 三层的信息不重叠:整体耗时(第 1 层)⊃ 各分支耗时(第 2 层,URI 还是 `catalog-resource` 逻辑名)
 ⊃ 实例级往返(第 3 层,`localhost:18081` + 纯网络耗时)。排查「慢在哪」时从上往下钻。
@@ -93,7 +93,7 @@ builder.addExecInterceptorAfter(ChainElement.RETRY.name(), "micrometer",
 替代了手写的入站 `AuditLoggingFilter` 和 hc5 审计块,两个方向共用一份 `logbook.*` 配置:
 
 - **依赖**:`logbook-spring-boot-starter`(自动注册 servlet `LogbookFilter`,入站)+
-  `logbook-httpclient5`(`LogbookHttpExecHandler`,挂在 `CamelConfig` 与
+  `logbook-httpclient5`(`Logbook hc5 拦截器(`LogbookInterceptors`)`,挂在 `CamelConfig` 与
   `CookieRelayRestClientConfiguration` 两个 hc5 builder 上,`addExecInterceptorFirst` 按官方文档);
 - **配置**(`application.yml`):`format.style: http`(可读块;可换 json/curl/splunk)、
   `obfuscate.headers: [Authorization, Proxy-Authorization]`(打码,输出 `authorization: XXX`)、
@@ -159,7 +159,7 @@ creed:
   `process()` 完整缓冲进内存了,`minimum-status` 只是决定要不要把已经缓冲好的内容写出去,
   **省的是磁盘/网络 I/O,不是内存**。`ContentAwareBodyStrategy` 改在 `process(HttpRequest,
   HttpResponse)` 里判断——这个钩子按 `Strategy` 契约在 response body 读取**之前**触发,
-  而 hc5 classic(`LogbookHttpExecHandler` 用的这条集成)在这一步 status line/headers 已经到手、
+  而 hc5 classic(`Logbook hc5 拦截器(`LogbookInterceptors`)` 用的这条集成)在这一步 status line/headers 已经到手、
   entity 还没消费,`response.getStatus()`/`getContentType()` 都可靠——所以正常响应的 body 真的
   一次都不缓冲(请求体仍按默认策略缓冲,通常很小,错误时留着有用)。`creed.logbook.body-on-error.
   enabled` 默认 `false`(本地/测试留全量 body 方便调试),生产打开。
@@ -191,13 +191,13 @@ creed:
 - **运行时开关 = 日志级别**(坑 1 的另一面):`writer.isActive()` 为 false 时缓冲/格式化整条
   链路短路跳过,零开销。生产可常态把 `org.zalando.logbook.Logbook` 关到 INFO,排障时通过
   actuator loggers 端点热开 TRACE,无需改配置重启。
-- **出站范围**:只给业务 hc5 client 挂 `LogbookHttpExecHandler`;health-check 独立池**不挂**,
+- **出站范围**:只给业务 hc5 client 挂 `Logbook hc5 拦截器(`LogbookInterceptors`)`;health-check 独立池**不挂**,
   否则每轮探活都刷审计日志(业务/探活双池隔离正好方便这一点)。
 - **输出通道,已接 AsyncAppender**:`logback-spring.xml` 给 `org.zalando.logbook` 单配了
   `LOGBOOK_FILE`(独立文件 + 独立滚动策略,同 `*-metrics.log` 套路)+ `ASYNC_LOGBOOK` 包一层
   `AsyncAppender`(`additivity=false`,不回流业务文件),控制台输出也走同一个 async appender。
   `neverBlock=true` + `discardingThreshold=0`:前者保证队列打满时丢日志而不是阻塞
-  `LogbookHttpExecHandler` 所在的 hc5 调用线程(这段 I/O 本来是同步算进下游调用耗时的);后者关掉
+  `Logbook hc5 拦截器(`LogbookInterceptors`)` 所在的 hc5 调用线程(这段 I/O 本来是同步算进下游调用耗时的);后者关掉
   "队列超 80% 自动丢 TRACE/DEBUG/INFO" 的默认行为——Logbook 全部走 TRACE,默认阈值会把审计日志
   整体误伤,只有 `neverBlock` 兜底的整队列丢弃才是我们想要的降级方式。pattern 保留
   `%X{traceId}`:Logbook 自身 correlation id 配对 request/response 两行,traceId 负责跨服务串联。

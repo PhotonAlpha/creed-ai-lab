@@ -13,7 +13,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.support.RestClientAdapter;
 import org.springframework.web.service.invoker.HttpServiceProxyFactory;
 import org.zalando.logbook.Logbook;
-import org.zalando.logbook.httpclient5.LogbookHttpExecHandler;
+import com.creed.simple.web.logbook.LogbookInterceptors;
 
 /**
  * Builds the {@code @HttpExchange} proxy for API-7.
@@ -25,7 +25,7 @@ import org.zalando.logbook.httpclient5.LogbookHttpExecHandler;
  *   <li>{@link ArtisanHeaders} - the per-request header policy, an interceptor on this client's own
  *       RestClient;</li>
  *   <li>the HttpClient underneath - the module's shared mTLS pool ({@code clusterPool}), because the
- *       mock it calls is this very server on HTTPS, plus the same {@link LogbookHttpExecHandler} the
+ *       mock it calls is this very server on HTTPS, plus the same {@link LogbookInterceptors} the
  *       camel-http component and the cookie-relay client use, so every outbound call is audited the
  *       same way;</li>
  *   <li>the {@link ObservationRegistry} - {@code http.client.requests} metrics and the W3C
@@ -39,13 +39,12 @@ public class HttpServiceClientConfig {
     @Bean
     RestClient artisanRestClient(ManagedHttpClientPool clusterPool, Logbook logbook,
                                  ObservationRegistry observationRegistry) {
-        CloseableHttpClient httpClient = HttpClients.custom()
+        CloseableHttpClient httpClient = LogbookInterceptors.addTo(HttpClients.custom()
                 .setConnectionManager(clusterPool.connectionManager())
                 // Spring owns the pool's lifecycle (ManagedHttpClientPool); closing this client must not close it
                 .setConnectionManagerShared(true)
                 // keep-alive lives on the client, not the pool — reuse the pool's cap
-                .setKeepAliveStrategy(clusterPool.keepAliveStrategy())
-                .addExecInterceptorFirst("logbook", new LogbookHttpExecHandler(logbook))
+                .setKeepAliveStrategy(clusterPool.keepAliveStrategy()), logbook)
                 .build();
         return RestClient.builder()
                 .requestFactory(new HttpComponentsClientHttpRequestFactory(httpClient))

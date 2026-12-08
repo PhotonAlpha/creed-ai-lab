@@ -30,7 +30,7 @@ import java.util.Locale;
  * both bodies were already buffered by the default {@code process()} methods — they suppress output but
  * still pay the buffering cost. This strategy decides in {@link #process(HttpRequest, HttpResponse)},
  * which the {@link Strategy} contract guarantees runs <em>before</em> the response body is read. For the
- * classic (blocking) hc5 integration this module uses ({@code LogbookHttpExecHandler}) the status line
+ * classic (blocking) hc5 integration this module uses ({@code LogbookInterceptors}) the status line
  * and headers — hence {@code getStatus()} and {@code getContentType()} — are already available at that
  * point even though the entity is not yet consumed, so both gates are reliable and a rejected body is
  * never buffered.
@@ -94,10 +94,25 @@ public final class ContentAwareBodyStrategy implements Strategy {
     }
 
     private boolean shouldBufferResponseBody(HttpResponse response) {
+        // Logbook runs inside COMPRESS (LogbookInterceptors): the response arrives here still encoded. gzip/x-gzip Logbook
+        // decodes for its own copy (decompressResponse); any other encoding (deflate, br, zstd) would be logged as raw
+        // bytes - not buffered at all, which also leaves the stream to the decoder outside untouched.
+        if (encoded(response)) {
+            return false;
+        }
         if (bodyOnError && response.getStatus() < minimumStatus) {
             return false;
         }
         return contentTypeAllowed(response.getContentType());
+    }
+
+    private static boolean encoded(HttpResponse response) {
+        String encoding = response.getHeaders() == null ? null : response.getHeaders().getFirst("Content-Encoding");
+        if (encoding == null || encoding.isBlank()) {
+            return false;
+        }
+        String e = encoding.trim();
+        return !"identity".equalsIgnoreCase(e) && !"gzip".equalsIgnoreCase(e) && !"x-gzip".equalsIgnoreCase(e);
     }
 
     private boolean contentTypeAllowed(String contentType) {
