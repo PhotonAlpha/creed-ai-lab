@@ -9,8 +9,8 @@ server:
 spring:
   application:
     name: creed-resource-migration-risk
-  profiles:
-    include: actuator
+#  profiles:
+#    include: actuator
   # Jackson 3 (Boot 4) turned FAIL_ON_NULL_FOR_PRIMITIVES on; keep the Jackson 2 defaults like every module.
   jackson:
     use-jackson2-defaults: true
