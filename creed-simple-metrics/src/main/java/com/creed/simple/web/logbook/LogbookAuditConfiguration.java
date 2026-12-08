@@ -89,6 +89,9 @@ public class LogbookAuditConfiguration {
      *       whether the <em>response</em> body is buffered (default {@code application/json} only);</li>
      *   <li>{@code creed.logbook.body-on-error.*} — when enabled, additionally keep the response body
      *       only for {@code status >= minimum-status} (off by default so dev/test see full bodies).</li>
+     *   <li>{@code creed.logbook.response-body-skip-paths} — Ant patterns on the request path: the call is audited
+     *       (request + headers, response status + headers) but its response body is never buffered. Unlike
+     *       {@code skip-paths}, which drops the whole audit.</li>
      * </ul>
      */
     @Bean
@@ -96,13 +99,15 @@ public class LogbookAuditConfiguration {
     public Strategy logbookStrategy(
             @Value("${creed.logbook.allowed-content-types:application/json}") List<String> allowedContentTypes,
             @Value("${creed.logbook.body-on-error.enabled:false}") boolean bodyOnError,
-            @Value("${creed.logbook.body-on-error.minimum-status:500}") int minimumStatus) {
+            @Value("${creed.logbook.body-on-error.minimum-status:500}") int minimumStatus,
+            @Value("${creed.logbook.response-body-skip-paths:}") List<String> responseBodySkipPaths) {
         List<String> normalizedAllowed = allowedContentTypes.stream()
                 .map(type -> type.toLowerCase(Locale.ROOT))
                 .toList();
-        log.info("Logbook Strategy active: response body buffered only when Content-Type matches {}{}",
+        log.info("Logbook Strategy active: response body buffered only when Content-Type matches {}{}{}",
                 normalizedAllowed.isEmpty() ? "(any)" : normalizedAllowed,
-                bodyOnError ? " and status >= " + minimumStatus : "");
-        return new ContentAwareBodyStrategy(normalizedAllowed, bodyOnError, minimumStatus);
+                bodyOnError ? " and status >= " + minimumStatus : "",
+                responseBodySkipPaths.isEmpty() ? "" : "; never for paths " + responseBodySkipPaths);
+        return new ContentAwareBodyStrategy(normalizedAllowed, bodyOnError, minimumStatus, responseBodySkipPaths);
     }
 }

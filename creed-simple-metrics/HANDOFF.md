@@ -20,6 +20,11 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Current state
 
+- 2026-12-08: **Logging/tracing fixes from one session** (all measured on a live node): `camel-send` logs once per
+  outbound HTTPS call (`ExchangeSentEvent`, https camel-http endpoints only, logger `METRICS.camel-send` -> console +
+  business log + metrics file); `CAMEL-AUDIT` status read from the servlet response; Brave tracer for real
+  (`spring-boot-micrometer-tracing-brave` - it was `noopTracer`); `creed.logbook.response-body-skip-paths` = audit a
+  call without its response body (`skip-paths` drops the whole audit).
 - 2026-12-01: **camel-http pools are Spring beans, shared with a transitional RestTemplate** (asked for; replaces the
   2026-11-27 "registrar for everything, component owns its pool" design). `CamelConfig.ManualHttpComponents` hand-writes
   three beans per component: a `ManagedHttpClientPool` (`camelHttpClientPool` / `catalogBulkClientPool`: mTLS pool, idle

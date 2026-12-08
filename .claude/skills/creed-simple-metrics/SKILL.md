@@ -241,6 +241,11 @@ it (its `logbook.predicate.*` only has path/method fields). Two extension beans 
   decision is in `process(...)` so it's a genuine buffering skip, not a suppressed log line (unlike every
   built-in Logbook strategy, which only overrides `write()` after both bodies are already buffered).
 
+- **Path lists, two effects** (2026-12-08, measured): `creed.logbook.skip-paths` = no audit at all for the call;
+  `creed.logbook.response-body-skip-paths` = audited (request + headers + body, response status + headers), response
+  body never buffered (decided in `ContentAwareBodyStrategy.process` from the request path). Both match the DOWNSTREAM
+  path: `logbook.filter.enabled: off`, Logbook audits only outbound hc5 calls here.
+
 Output goes to a dedicated `${appName}-logbook.log` behind an `AsyncAppender` (`neverBlock=true`,
 `discardingThreshold=0`) so audit I/O never blocks the synchronous hc5 call thread. Full knob list,
 verification steps, and the request-vs-response asymmetry rationale: `docs/logbook-production-tuning.md`.

@@ -74,7 +74,7 @@ class LogbookAuditConfigurationTest {
 
     @Test
     void logbookStrategyProducesAContentAwareBodyStrategy() {
-        Strategy strategy = config.logbookStrategy(List.of("application/json"), false, 500);
+        Strategy strategy = config.logbookStrategy(List.of("application/json"), false, 500, List.of());
         assertThat(strategy).isInstanceOf(ContentAwareBodyStrategy.class);
     }
 }

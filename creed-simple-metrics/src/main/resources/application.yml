@@ -284,7 +284,13 @@ creed:
     # Ant-style path patterns to skip auditing entirely for (e.g. high-traffic/low-value endpoints);
     # empty here since this module's own hc5 traffic (fetch-catalog/order/payment, cookie-relay) has no
     # such path today — populate per-deployment.
+    # skip-paths drops the WHOLE audit of a matching call (request + response, headers + bodies).
     skip-paths: []
+    # Headers-only: a matching call is still audited (request line + headers + body, response status + headers), only
+    # its RESPONSE BODY is not buffered/logged (ContentAwareBodyStrategy). Both lists: Ant patterns on the DOWNSTREAM
+    # request path - Logbook audits only outbound hc5 calls here (logbook.filter.enabled: off; inbound is
+    # AuditLoggingFilter): /api/catalog/** for fetch-catalog, /simple/mock/remote/** for the tutorial's fx-rate call.
+    response-body-skip-paths: ${CREED_LOGBOOK_RESPONSE_BODY_SKIP_PATHS:}
     # Content-Type allow-list, applied in BOTH directions (case-insensitive prefix match, so
     # "application/json;charset=UTF-8" matches "application/json"):
     #   - request  side (requestCondition bean): a non-matching request with a body drops the WHOLE

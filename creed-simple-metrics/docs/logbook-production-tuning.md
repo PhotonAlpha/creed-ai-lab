@@ -44,6 +44,7 @@ logbook:
 creed:
   logbook:
     skip-paths: []                 # Ant 模式路径黑名单,在 condition 里叠加(高流量/无意义路径整条跳过)
+    response-body-skip-paths: []   # 只去响应 body:请求行+头+body、响应状态+头照打(ContentAwareBodyStrategy)
     allowed-content-types: [application/json]   # 内容类型白名单,请求+响应两个方向都用(见下节)
     body-on-error:
       enabled: false               # 生产建 true:响应 body 只在 status>=minimum-status 时缓冲/记录
@@ -51,6 +52,22 @@ creed:
     # strategy.enabled: true       # (默认 true)本模块接管 Strategy;设 false 回退 Logbook 内置策略
     # request-condition.enabled: true  # (默认 true)本模块接管 condition;设 false 回退 $ -> true
 ```
+
+## 按路径:整条跳过 vs 只去响应 body(2026-12-08 实测)
+
+| 配置 | 判定位置 | 匹配到时打印什么 |
+|---|---|---|
+| `creed.logbook.skip-paths` | `requestCondition`(= `Logbook.condition()`,发请求前) | **什么都不打**:请求、响应,头和 body 全没有 |
+| `creed.logbook.response-body-skip-paths` | `ContentAwareBodyStrategy.process(request, response)` | 请求行 + 请求头 + 请求 body,响应状态 + 响应头;**只有响应 body 不缓冲、不打印** |
+
+两者都是 Ant 模式,匹配 `HttpRequest.getPath()`。本模块 `logbook.filter.enabled: off`,Logbook 只审计**出站 hc5
+调用**(入站由 `AuditLoggingFilter` 记),所以 path 是下游请求的路径(含下游 context path):tutorial API-3 调
+`https://localhost:8096/simple/mock/remote/fx-rate`,对应 `/simple/mock/remote/**`;fetch-catalog 是 `/api/catalog/**`。
+
+实测 `POST /camel/api/v1/orders/quote`(出站调 fx-rate):不配 → 完整一块(含响应 body);
+`response-body-skip-paths=/simple/mock/remote/**` → 同一块,只少响应 body 那一行;`skip-paths=` 同值 → 这次调用
+Logbook 一行没有。顺带:出站请求那半块常常没有 header —— Logbook 处理器在 exec 链最外层,hc5 自己加的
+`Host`/`Content-Type`/`Content-Length` 在更里面的 protocol 拦截器才补上,能看到的只是 Camel 显式带出去的头。
 
 ## 请求 vs 响应内容类型过滤:同一个白名单,两种效果
 

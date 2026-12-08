@@ -1,5 +1,6 @@
 package com.creed.simple.web.logbook;
 
+import org.springframework.util.AntPathMatcher;
 import org.zalando.logbook.HttpRequest;
 import org.zalando.logbook.HttpResponse;
 import org.zalando.logbook.Strategy;
@@ -49,20 +50,47 @@ import java.util.Locale;
  */
 public final class ContentAwareBodyStrategy implements Strategy {
 
+    private static final AntPathMatcher PATH_MATCHER = new AntPathMatcher();
+
     /** Lowercased allow-list; empty disables the content-type gate (status gate, if any, still applies). */
     private final List<String> allowedResponseContentTypes;
     private final boolean bodyOnError;
     private final int minimumStatus;
+    /**
+     * Ant patterns on the REQUEST path whose response body is never buffered: the call is still audited - request
+     * line + headers + body, response status + headers - only the response body goes. The headers-only counterpart of
+     * {@code creed.logbook.skip-paths}, which drops the whole audit. Matched against {@link HttpRequest#getPath()}: the
+     * downstream path of an hc5 call ({@code logbook.filter.enabled: off} - Logbook audits nothing inbound here). A
+     * path decision needs no response yet, so it holds wherever Logbook calls {@code process}, servlet filter included.
+     */
+    private final List<String> responseBodySkipPaths;
 
     public ContentAwareBodyStrategy(List<String> allowedResponseContentTypes, boolean bodyOnError, int minimumStatus) {
+        this(allowedResponseContentTypes, bodyOnError, minimumStatus, List.of());
+    }
+
+    public ContentAwareBodyStrategy(List<String> allowedResponseContentTypes, boolean bodyOnError, int minimumStatus,
+                                    List<String> responseBodySkipPaths) {
         this.allowedResponseContentTypes = allowedResponseContentTypes;
         this.bodyOnError = bodyOnError;
         this.minimumStatus = minimumStatus;
+        this.responseBodySkipPaths = responseBodySkipPaths;
     }
 
     @Override
     public HttpResponse process(HttpRequest request, HttpResponse response) throws IOException {
+        if (responseBodySkipped(request)) {
+            return response.withoutBody();
+        }
         return shouldBufferResponseBody(response) ? response.withBody() : response.withoutBody();
+    }
+
+    private boolean responseBodySkipped(HttpRequest request) {
+        if (responseBodySkipPaths.isEmpty()) {
+            return false;
+        }
+        String path = request.getPath();
+        return path != null && responseBodySkipPaths.stream().anyMatch(pattern -> PATH_MATCHER.match(pattern, path));
     }
 
     private boolean shouldBufferResponseBody(HttpResponse response) {
