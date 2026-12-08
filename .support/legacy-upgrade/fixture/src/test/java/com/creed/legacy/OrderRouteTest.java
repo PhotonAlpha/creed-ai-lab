@@ -8,11 +8,15 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 
 import static org.junit.Assert.assertTrue;
 
 @RunWith(CamelSpringBootRunner.class)
 @SpringBootTest
+// Camel 4's servlet keeps every running context's REST consumers in one JVM-wide registry: a cached context left
+// running here makes RestBindingTest's servlet fail with "Duplicate request path for servlet:/greet/..."
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 public class OrderRouteTest {
 
     @Autowired
@@ -49,6 +53,7 @@ public class OrderRouteTest {
         a.expectedMessageCount(1);
         b.expectedMessageCount(1);
         event.expectedMessageCount(2);
+        event.allMessages().header("lane").isEqualTo("fanout"); // <setHeader headerName=...> (Camel 3: name=)
 
         producer.sendBody("direct:fanout", "x");
         producer.sendBody("direct:fanout", "y");

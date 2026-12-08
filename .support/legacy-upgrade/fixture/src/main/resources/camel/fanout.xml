@@ -3,6 +3,7 @@
 <routes xmlns="http://camel.apache.org/schema/spring">
     <route id="fanout">
         <from uri="direct:fanout"/>
+        <setHeader headerName="lane"><constant>fanout</constant></setHeader>
         <inOnly uri="mock:event"/>
         <loadBalance>
             <roundRobin/>

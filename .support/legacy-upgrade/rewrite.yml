@@ -28,13 +28,23 @@ recipeList:
   - com.creed.upgrade.camel3.TestsToJUnit5
   - com.creed.upgrade.camel3.Dependencies
   - com.creed.upgrade.camel3.XmlRoutesLoader
+  # before Types: its method pattern names RedeliveryPolicy by its Camel 2 package
+  - com.creed.upgrade.camel3.BuilderRedeliveryPolicy
+  - com.creed.upgrade.camel3.RouteDefinitionApi
   - com.creed.upgrade.camel3.Types
+  - com.creed.upgrade.camel3.Attachments
   - org.openrewrite.java.spring.boot2.UpgradeSpringBoot_2_7
   - com.creed.upgrade.PinsStage1
+  - com.creed.upgrade.camel3.SpringBootProperties
   # text replacements LAST: FindAndReplace turns every file it changes into plain text, and no Java recipe after it
-  # sees that file as Java any more
+  # sees that file as Java any more. SimpleRegistryBind first: its precondition needs the file still to be Java.
+  - com.creed.upgrade.camel3.SimpleRegistryBind
+  - com.creed.upgrade.camel3.RouteDefinitionApiCalls
   - com.creed.upgrade.camel3.Uris
   - com.creed.upgrade.camel3.TestAssertions
+  - com.creed.upgrade.camel3.AttachmentCalls
+  - com.creed.upgrade.camel3.BuilderRedeliveryPolicyCalls
+  - com.creed.upgrade.camel3.XmlDslAttributes
 ---
 type: specs.openrewrite.org/v1beta/recipe
 name: com.creed.upgrade.Stage2
@@ -44,8 +54,11 @@ recipeList:
   - org.apache.camel.upgrade.Camel418LTSMigrationRecipe     # 3.x -> 4.0 -> ... -> 4.18.5: Java API, XML IO DSL, poms
   - com.creed.upgrade.CamelSpringXml                         # what it leaves in a classic <camelContext>
   - org.openrewrite.java.spring.boot3.UpgradeSpringBoot_3_5   # includes javax -> jakarta, Security 6, Hibernate 6
+  - com.creed.upgrade.SpringRemovedApis
   - com.creed.upgrade.LoggingFilePathFix
   - com.creed.upgrade.PinsStage2
+  # text replacement LAST (see Stage1)
+  - com.creed.upgrade.SpringRemovedApisCalls
 ---
 type: specs.openrewrite.org/v1beta/recipe
 name: com.creed.upgrade.Stage3
@@ -179,6 +192,31 @@ recipeList:
       version: 3.22.4
 ---
 type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.SpringBootProperties
+displayName: Camel 3 Spring Boot property renames and changed defaults
+description: >-
+  camel-servlet-starter 3.x reads camel.servlet.mapping.* (Camel 2: camel.component.servlet.mapping.*). The old key is
+  silently ignored: the servlet is mapped to the default /camel/* and every REST call is a 404. ChangeSpringPropertyKey
+  also rewrites ${...} in @Value / @ConditionalOnProperty, sub-keys included.
+  camel-core-starter 3.x initialises camel.rest.skip-binding-on-error-code to false (Camel itself: true), so a JSON
+  error body set with a status >= 300 is JSON-encoded a second time by the REST binding ("{\"code\":...}"). Setting it
+  explicitly restores Camel 2's behaviour; it is harmless without REST binding and in Camel 4. Only the main
+  application.yml / .properties get it (AddSpringProperty skips a file that already sets the key).
+  Both found on my-spring-boot-camel, 2026-12-07.
+recipeList:
+  - org.openrewrite.java.spring.ChangeSpringPropertyKey:
+      oldPropertyKey: camel.component.servlet.mapping
+      newPropertyKey: camel.servlet.mapping
+  - org.openrewrite.java.spring.AddSpringProperty:
+      property: camel.rest.skip-binding-on-error-code
+      value: "true"
+      comment: "camel-core-starter 3.x defaults this to false (Camel: true); an error body would be JSON-encoded twice"
+      pathExpressions:
+        - "**/src/main/resources/application.yml"
+        - "**/src/main/resources/application.yaml"
+        - "**/src/main/resources/application.properties"
+---
+type: specs.openrewrite.org/v1beta/recipe
 name: com.creed.upgrade.camel3.Types
 displayName: Camel 2.25 -> 3.22 moved types
 description: >-
@@ -196,6 +234,13 @@ recipeList:
   - org.openrewrite.java.ChangePackage: { oldPackageName: org.apache.camel.util.jndi, newPackageName: org.apache.camel.support.jndi }
   - org.openrewrite.java.ChangePackage: { oldPackageName: org.apache.camel.management.event, newPackageName: org.apache.camel.impl.event }
   - org.openrewrite.java.ChangePackage: { oldPackageName: org.apache.camel.processor.exceptionpolicy, newPackageName: org.apache.camel.processor.errorhandler }
+  # the error handlers themselves left org.apache.camel.processor for its errorhandler subpackage (camel-core 2.25.4 vs
+  # camel-core-processor 3.22.4: these five, none left at the old name) - RedeliveryPolicy found in my-spring-boot-camel
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.processor.RedeliveryPolicy, newFullyQualifiedTypeName: org.apache.camel.processor.errorhandler.RedeliveryPolicy }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.processor.DeadLetterChannel, newFullyQualifiedTypeName: org.apache.camel.processor.errorhandler.DeadLetterChannel }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.processor.DefaultErrorHandler, newFullyQualifiedTypeName: org.apache.camel.processor.errorhandler.DefaultErrorHandler }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.processor.ErrorHandlerSupport, newFullyQualifiedTypeName: org.apache.camel.processor.errorhandler.ErrorHandlerSupport }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.processor.RedeliveryErrorHandler, newFullyQualifiedTypeName: org.apache.camel.processor.errorhandler.RedeliveryErrorHandler }
   - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.processor.aggregate.AggregationStrategy, newFullyQualifiedTypeName: org.apache.camel.AggregationStrategy }
   - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.builder.xml.XPathBuilder, newFullyQualifiedTypeName: org.apache.camel.language.xpath.XPathBuilder }
   - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.builder.xml.Namespaces, newFullyQualifiedTypeName: org.apache.camel.support.builder.Namespaces }
@@ -208,6 +253,266 @@ recipeList:
   - com.creed.upgrade.camel3.ImplToSupport
   # org.apache.camel.util.X -> org.apache.camel.support.X
   - com.creed.upgrade.camel3.UtilToSupport
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.XmlDslAttributes
+displayName: XML DSL attributes Camel 3 renamed - headerName= / propertyName= -> name=, REST verbs uri= -> path=
+description: >-
+  Camel 3 (camel-spring-v3.22.xsd): setHeader / removeHeader / setProperty / removeProperty take `name`, the REST verbs
+  (get, post, put, delete, head, patch) `path` - they have no `uri` any more. A Spring XML <camelContext> with an old
+  attribute fails schema validation and with it the whole application context: "cvc-complex-type.3.2.2: Attribute
+  'headerName' is not allowed to appear in element 'setHeader'", then "Attribute 'uri' is not allowed to appear in
+  element 'post'" (my-spring-boot-camel's HK/camel-HK.xml and camel/tutorial/rest-api.xml, 2026-12-05; 26 tests each).
+  The *Ref attributes lost their suffix (strategyRef -> aggregationStrategy, executorServiceRef -> executorService ...;
+  "Attribute 'strategyRef' is not allowed to appear in element 'multicast'", the same project). The list is the
+  camel-spring-v2.25.xsd / v3.22.xsd diff (2026-12-05): every attribute 2.25 had and 3.22 lacks on the same element,
+  kept where the new name exists on every one of those elements. Not here, no 1:1 replacement: <errorHandler>
+  (restructured), endpoint ref= (-> uri="ref:x", needs the ref component), wireTap processorRef, data formats'
+  contentTypeHeader, removed elements (setOutHeader, setFaultBody, hystrix ...): the build names them, fix by hand.
+  Text, any prefix (camel:setHeader), every XML file; only the start tag of those elements is touched, so a <to uri=>
+  inside a verb stays.
+recipeList:
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:setHeader|removeHeader)\b[^>]*?\s)headerName='
+      replace: '$1name='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:setProperty|removeProperty)\b[^>]*?\s)propertyName='
+      replace: '$1name='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:get|post|put|delete|head|patch)\b[^>]*?\s)uri='
+      replace: '$1path='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:aggregate|claimCheck|enrich|multicast|pollEnrich|recipientList|split)\b[^>]*?\s)strategyRef='
+      replace: '$1aggregationStrategy='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:aggregate|claimCheck|enrich|multicast|pollEnrich|recipientList|split)\b[^>]*?\s)strategyMethodName='
+      replace: '$1aggregationStrategyMethodName='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:aggregate|enrich|multicast|pollEnrich|recipientList|split)\b[^>]*?\s)strategyMethodAllowNull='
+      replace: '$1aggregationStrategyMethodAllowNull='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:aggregate|delay|multicast|onCompletion|recipientList|split|threads|throttle|wireTap)\b[^>]*?\s)executorServiceRef='
+      replace: '$1executorService='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:aggregate)\b[^>]*?\s)timeoutCheckerExecutorServiceRef='
+      replace: '$1timeoutCheckerExecutorService='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:aggregate)\b[^>]*?\s)aggregationRepositoryRef='
+      replace: '$1aggregationRepository='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:aggregate)\b[^>]*?\s)aggregateControllerRef='
+      replace: '$1aggregateController='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:multicast|recipientList|split|wireTap)\b[^>]*?\s)onPrepareRef='
+      replace: '$1onPrepare='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:idempotentConsumer)\b[^>]*?\s)messageIdRepositoryRef='
+      replace: '$1idempotentRepository='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:sort|stream-config)\b[^>]*?\s)comparatorRef='
+      replace: '$1comparator='
+      regex: true
+      filePattern: "**/*.xml"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(<(?:\w+:)?(?:log)\b[^>]*?\s)loggerRef='
+      replace: '$1logger='
+      regex: true
+      filePattern: "**/*.xml"
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.RouteDefinitionApi
+displayName: RouteDefinition.adviceWith / getInputs() -> Camel 3 (Java half)
+description: >-
+  Camel 3 took adviceWith off RouteDefinition - the static org.apache.camel.builder.AdviceWith.adviceWith(route,
+  context, builder) replaces both overloads (camel-core-model 3.22.4, 4.18.6, 4.22.3) - and a route has one input:
+  getInputs() -> getInput() (my-spring-boot-camel's tests, 2026-12-05). The receiver has to become an argument, which
+  no declarative recipe does: calls resolving to RouteDefinition are renamed to placeholders (camel3AdviceWith,
+  camel3Inputs) and RouteDefinitionApiCalls moves the receiver as text.
+recipeList:
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.model.RouteDefinition adviceWith(..)", newMethodName: camel3AdviceWith }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.model.RouteDefinition getInputs()", newMethodName: camel3Inputs }
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.RouteDefinitionApiCalls
+displayName: RouteDefinition.adviceWith / getInputs() -> Camel 3 (text half)
+description: >-
+  `route.camel3AdviceWith(ctx, b)` -> `AdviceWith.adviceWith(route, ctx, b)` when the call is a statement of its own
+  (the receiver - possibly a chain over several lines - runs from the line start; no `=` / `return` before it), and
+  `.camel3Inputs().get(0)` -> `.getInput()`. A placeholder left after the stage is a shape this did not take: fix by
+  hand (`RouteDefinition r = x.adviceWith(..)` -> `AdviceWith.adviceWith(x, ..)`; getInputs() -> getInput()).
+recipeList:
+  - org.openrewrite.text.FindAndReplace:
+      find: '(?m)^([ \t]*)((?:[\w.]|\((?:[^()]|\([^()]*\))*\)|\s)+?)\s*\.camel3AdviceWith\('
+      replace: '$1org.apache.camel.builder.AdviceWith.adviceWith($2, '
+      regex: true
+      filePattern: "**/*.java"
+  - org.openrewrite.text.FindAndReplace:
+      find: '\.camel3Inputs\(\)\s*\.get\(0\)'
+      replace: '.getInput()'
+      regex: true
+      filePattern: "**/*.java"
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.SimpleRegistryBind
+displayName: SimpleRegistry.put(name, bean) -> bind(name, bean)
+description: >-
+  Camel 2's SimpleRegistry was a HashMap<String, Object>; Camel 3's is a Map<String, Map<Class<?>, Object>> and
+  binds with Registry.bind(name, bean) - put(name, bean) is "incompatible types: X cannot be converted to Map"
+  (my-spring-boot-camel's HttpExchangeComponentTest, 2026-12-05). put is HashMap's own method, so no type-aware
+  recipe can tell a SimpleRegistry's put from any map's: text, only in files using SimpleRegistry, only on variables
+  declared `SimpleRegistry x`. Each pass rewrites the first put after each declaration, hence four passes - spelled
+  differently, because rewrite runs a recipe with the same options only once. A put this misses still fails to
+  compile with the message above.
+preconditions:
+  - org.openrewrite.java.search.FindTypes: { fullyQualifiedTypeName: org.apache.camel.support.SimpleRegistry }
+recipeList:
+  - org.openrewrite.text.FindAndReplace:
+      find: '(?s)(\bSimpleRegistry\s+(\w+)\b.*?)\b\2[.]put\('
+      replace: '$1$2.bind('
+      regex: true
+      filePattern: "**/*.java"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(?s)(\bSimpleRegistry\s+(\w+)\b.*?)\b\2\.put[(]'
+      replace: '$1$2.bind('
+      regex: true
+      filePattern: "**/*.java"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(?s)(\bSimpleRegistry\s+(\w+)\b.*?)\b\2[.]put[(]'
+      replace: '$1$2.bind('
+      regex: true
+      filePattern: "**/*.java"
+  - org.openrewrite.text.FindAndReplace:
+      find: '(?s)(\bSimpleRegistry\s+(\w+)\b.*?)\b\2\.put\('
+      replace: '$1$2.bind('
+      regex: true
+      filePattern: "**/*.java"
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.BuilderRedeliveryPolicy
+displayName: errorHandler builder's setRedeliveryPolicy(RedeliveryPolicy) -> RedeliveryPolicyDefinition (Java half)
+description: >-
+  Camel 3 made the error handler builders model definitions: DefaultErrorHandlerBuilder / DeadLetterChannelBuilder
+  .setRedeliveryPolicy takes an org.apache.camel.model.RedeliveryPolicyDefinition (3.22.4, 4.18.6, 4.22.3), no longer
+  the runtime RedeliveryPolicy - "incompatible types: RedeliveryPolicy cannot be converted to
+  RedeliveryPolicyDefinition" (my-spring-boot-camel's dead letter channel, 2026-12-05). RedeliveryPolicy itself stays
+  (processor.errorhandler, Types): redeliveryPolicyRef beans are still that type, so it is not renamed wholesale. Only
+  calls resolving to the builder are marked here (placeholder camel3RedeliveryPolicy_set); BuilderRedeliveryPolicyCalls
+  rewrites an inline `new RedeliveryPolicy()...` argument. An argument that is a variable is put back as
+  setRedeliveryPolicy and fails to compile with the message above: build a RedeliveryPolicyDefinition there by hand.
+recipeList:
+  - org.openrewrite.java.ChangeMethodName:
+      methodPattern: "org.apache.camel.builder.DefaultErrorHandlerBuilder setRedeliveryPolicy(org.apache.camel.processor.RedeliveryPolicy)"
+      newMethodName: camel3RedeliveryPolicy_set
+      matchOverrides: true
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.BuilderRedeliveryPolicyCalls
+displayName: errorHandler builder's setRedeliveryPolicy(RedeliveryPolicy) -> RedeliveryPolicyDefinition (text half)
+description: >-
+  `x.setRedeliveryPolicy(new RedeliveryPolicy().a(..).b(..))` -> `new org.apache.camel.model.RedeliveryPolicyDefinition()`
+  with the same fluent calls - the definition has them under the same names, except disableRedelivery(), which in
+  Camel 2 was maximumRedeliveries(0). Arguments of the fluent calls must not contain parentheses (literals,
+  constants); any other shape is put back as setRedeliveryPolicy and fails to compile, to be fixed by hand.
+recipeList:
+  - org.openrewrite.text.FindAndReplace:
+      find: '(\.camel3RedeliveryPolicy_set\(\s*new\s+(?:[\w.]+\.)?RedeliveryPolicy\(\)(?:\s*\.\w+\([^()]*\))*?)\s*\.disableRedelivery\(\)'
+      replace: '$1.maximumRedeliveries(0)'
+      regex: true
+      filePattern: "**/*.java"
+  - org.openrewrite.text.FindAndReplace:
+      find: '\.camel3RedeliveryPolicy_set\(\s*new\s+(?:[\w.]+\.)?RedeliveryPolicy\(\)'
+      replace: '.setRedeliveryPolicy(new org.apache.camel.model.RedeliveryPolicyDefinition()'
+      regex: true
+      filePattern: "**/*.java"
+  - org.openrewrite.text.FindAndReplace:
+      find: '\.camel3RedeliveryPolicy_set\('
+      replace: '.setRedeliveryPolicy('
+      regex: true
+      filePattern: "**/*.java"
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.Attachments
+displayName: Camel 2 Message attachments -> camel-attachments (Java half; AttachmentCalls finishes it)
+description: >-
+  Camel 3 took the attachment methods off org.apache.camel.Message: they are on
+  org.apache.camel.attachment.AttachmentMessage in camel-attachments, reached as exchange.getIn(AttachmentMessage.class)
+  (found in my-spring-boot-camel's multipart upload, 2026-12-05). No declarative recipe changes a call's receiver, and
+  a text replacement alone would also hit JavaMail's / Spring's MimeMessageHelper.addAttachment. So this half is
+  type-aware: only calls resolving to Camel's Message (or a subclass - matchOverrides) are renamed to a
+  camel3Attachment_ placeholder, and AttachmentCalls (text, last in the stage) puts the receiver right. The
+  Attachment types move with them. There is no camel-attachments-starter for 3.x (Central, 2026-12-05): the plain
+  jar is added, its type converters are found without auto-configuration. A placeholder left in the code after the
+  stage = a call AttachmentCalls could not place (no receiver, inside a Message subclass): fix it by hand.
+recipeList:
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.Attachment, newFullyQualifiedTypeName: org.apache.camel.attachment.Attachment }
+  - org.openrewrite.java.ChangeType: { oldFullyQualifiedTypeName: org.apache.camel.impl.DefaultAttachment, newFullyQualifiedTypeName: org.apache.camel.attachment.DefaultAttachment }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.Message getAttachment(java.lang.String)", newMethodName: camel3Attachment_getAttachment, matchOverrides: true }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.Message getAttachmentObject(java.lang.String)", newMethodName: camel3Attachment_getAttachmentObject, matchOverrides: true }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.Message getAttachmentNames()", newMethodName: camel3Attachment_getAttachmentNames, matchOverrides: true }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.Message removeAttachment(java.lang.String)", newMethodName: camel3Attachment_removeAttachment, matchOverrides: true }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.Message addAttachment(java.lang.String, javax.activation.DataHandler)", newMethodName: camel3Attachment_addAttachment, matchOverrides: true }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.Message addAttachmentObject(java.lang.String, org.apache.camel.Attachment)", newMethodName: camel3Attachment_addAttachmentObject, matchOverrides: true }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.Message getAttachments()", newMethodName: camel3Attachment_getAttachments, matchOverrides: true }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.Message getAttachmentObjects()", newMethodName: camel3Attachment_getAttachmentObjects, matchOverrides: true }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.Message setAttachments(java.util.Map)", newMethodName: camel3Attachment_setAttachments, matchOverrides: true }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.Message setAttachmentObjects(java.util.Map)", newMethodName: camel3Attachment_setAttachmentObjects, matchOverrides: true }
+  - org.openrewrite.java.ChangeMethodName: { methodPattern: "org.apache.camel.Message hasAttachments()", newMethodName: camel3Attachment_hasAttachments, matchOverrides: true }
+  # added where a DataHandler / Attachment is used: the pom cannot see the renamed calls. A project using
+  # DataHandler for mail only gets an unused jar.
+  - org.openrewrite.maven.AddDependency:
+      groupId: org.apache.camel
+      artifactId: camel-attachments
+      version: 3.22.4
+      onlyIfUsing: javax.activation.DataHandler
+  - org.openrewrite.maven.AddDependency:
+      groupId: org.apache.camel
+      artifactId: camel-attachments
+      version: 3.22.4
+      onlyIfUsing: org.apache.camel.attachment.Attachment
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.camel3.AttachmentCalls
+displayName: Camel 2 Message attachments -> AttachmentMessage (text half of Attachments)
+description: >-
+  Turns the camel3Attachment_ placeholders of Attachments into AttachmentMessage calls, fully qualified (no import).
+  exchange.getIn() / getOut() chains keep their message: getIn(AttachmentMessage.class). Any other receiver (a Message
+  variable) goes through its exchange's current message, getMessage(AttachmentMessage.class) - the in message unless
+  an out message was created; the usual `Message m = exchange.getIn()` is the same message.
+recipeList:
+  - org.openrewrite.text.FindAndReplace:
+      find: '\.get(In|Out)\(\)\s*\.camel3Attachment_(\w+)\('
+      replace: '.get$1(org.apache.camel.attachment.AttachmentMessage.class).$2('
+      regex: true
+      filePattern: "**/*.java"
+  - org.openrewrite.text.FindAndReplace:
+      find: '\.camel3Attachment_(\w+)\('
+      replace: '.getExchange().getMessage(org.apache.camel.attachment.AttachmentMessage.class).$1('
+      regex: true
+      filePattern: "**/*.java"
 ---
 type: specs.openrewrite.org/v1beta/recipe
 name: com.creed.upgrade.camel3.ImplToSupport
@@ -296,6 +601,30 @@ recipeList:
 # ============================================================================================================
 # Camel 3 -> 4 leftovers (stage 2) - same as .support/branch-sync/rewrite.yml's CamelSpringXml
 # ============================================================================================================
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.SpringRemovedApis
+displayName: Spring APIs deprecated in 6 and removed in 7 - mark the calls (step 1 of 2)
+description: >-
+  ResponseEntity.getStatusCodeValue() still compiles on Boot 3.5 (deprecated) and is gone in Spring Framework 7
+  (Boot 4): "cannot find symbol" in stage 3 (my-spring-boot-camel HttpExchangeProducer, 2026-12-07). rewrite-spring
+  has no recipe for it. The replacement changes the call chain, so the type-matched call is renamed to a placeholder
+  here and SpringRemovedApisCalls (text, end of the stage) writes getStatusCode().value() - available since Spring 6.
+recipeList:
+  - org.openrewrite.java.ChangeMethodName:
+      methodPattern: org.springframework.http.ResponseEntity getStatusCodeValue()
+      newMethodName: spring6GetStatusCodeValue
+      matchOverrides: true
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.upgrade.SpringRemovedApisCalls
+displayName: Spring APIs removed in 7 - rewrite the marked calls (step 2 of 2, text)
+recipeList:
+  - org.openrewrite.text.FindAndReplace:
+      find: '\.spring6GetStatusCodeValue\(\)'
+      replace: '.getStatusCode().value()'
+      regex: true
+      filePattern: '**/*.java'
 ---
 type: specs.openrewrite.org/v1beta/recipe
 name: com.creed.upgrade.CamelSpringXml

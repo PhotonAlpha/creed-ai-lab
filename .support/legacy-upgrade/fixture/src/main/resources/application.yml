@@ -1,6 +1,11 @@
 camel:
   springboot:
     name: legacy
+  component:
+    servlet:
+      mapping:
+        # not Camel's default /camel/*: a key the upgrade fails to rename must show up as a 404
+        context-path: /rest/*
 downstream:
   host: localhost:9999
 logging:

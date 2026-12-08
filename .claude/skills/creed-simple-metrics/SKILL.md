@@ -248,34 +248,35 @@ Output goes to a dedicated `${appName}-logbook.log` behind an `AsyncAppender` (`
 `discardingThreshold=0`) so audit I/O never blocks the synchronous hc5 call thread. Full knob list,
 verification steps, and the request-vs-response asymmetry rationale: `docs/logbook-production-tuning.md`.
 
-## Tracing: local baggage, not header propagation — and its camel-observation trap
+## Tracing: Brave underneath, `correlationTraceId` in the MDC (2026-12-09)
 
-`correlationTraceId` (`MyMDCScopeDecorator.CORRELATION_FIELD`, set by `TracingFilter` on every inbound
-request) is a Brave `SingleBaggageField.local` — it lives only in the current `TraceContext.extra`, never
-rides an HTTP header. This is deliberate (curl with no propagation headers still gets a real, connected
-trace id), but it means the value only survives where something correctly threads Brave's ambient
-`CurrentTraceContext` — **not** wherever a library builds its own parent-span lookup.
+`spring-boot-micrometer-tracing-brave` (Boot 4's home of `BraveAutoConfiguration`) + `micrometer-tracing-bridge-brave`;
+**no `creed-common-metrics`** (it brought the OTel bridge + `opentelemetry-spring-boot-starter` next to Brave;
+`ConnectionPoolMetrics` was copied to `lb/`). **The bridge alone is not enough on Boot 4**: before this the module had
+only the bridge, Boot fell back to the noop tracer, `TracingConfig`'s customizers went nowhere, and the MDC traceId was
+only `TracingFilter`'s hand-written `MDC.put` on the request thread - an `asyncRequestBody` pool thread logged none.
 
-Two real breaks from this, both documented in depth:
+**The custom layer is wanted - keep it** (2026-12-09, asked for after it was briefly deleted): `TracingFilter` sets a
+UUID `correlationTraceId` (`MyMDCScopeDecorator.CORRELATION_FIELD`, Brave `SingleBaggageField.local`: in the span
+context's extra, never on a header) and returns it as the `traceId` response header; `TracingConfig` replaces Boot's
+`mdcCorrelationScopeDecoratorBuilder` (`@ConditionalOnMissingBean`) with `MyMDCScopeDecorator`, whose
+`MDCContext.getValue` writes that id into the MDC `traceId` whenever a scope opens. So logs show the per-request UUID in
+the traceId slot and Brave's spanId; Brave's own traceId (continued from an incoming `traceparent`, sent on outbound hc5
+calls) is what `TracingFilter` logs as `traceId: [...]`. `ProducerTemplateTracePropagationTest` pins Brave (not noop) and
+the pool thread's MDC traceId = the correlation id, sampled and unsampled (Boot's default decorator would fail it).
 
-- **`ProducerTemplate.asyncRequestBody*`** (pool threads): fixed via a context-propagating executor
-  (`CamelConfig.producerTemplate` wraps the pool with `ContextExecutorService`). Full mechanism, the
-  "looked connected but wasn't" false-positive from the old remote-baggage era, and a pitfall checklist:
+- Off-thread: every hop must reopen the Brave scope - `CamelConfig.producerTemplate` (`ContextExecutorService`),
+  `aggregatePoolA` / `notificationPoolB` / `@Async` (`TaskDecorator` = `SpanTaskDecorator` + `ContextPropagatingTaskDecorator`;
+  `getThreadPoolExecutor()` keeps the decorator: Spring overrides its `execute`). Measured on a running node: a multicast
+  + wireTap request logs the same correlation id on exec, agg-poolA and notify-poolB threads. A new raw `ExecutorService`
+  needs the same wrapping.
+- `MDCContext.getValue()` falls back to the stale MDC when the baggage is blank - it can make a broken hop *look*
+  connected; when debugging, read `CORRELATION_FIELD.getValue()`, not `MDC.get("traceId")`.
+- Sampling (`management.tracing.sampling.probability`, `CREED_TRACING_SAMPLE_RATE`) does not affect the MDC; nothing is
+  exported (no Zipkin / OTLP reporter).
+- **`camel-observation-starter` stays out**: its producer span's parent lookup bypasses Brave's `CurrentTraceContext`, so
+  the baggage extra is lost (`docs/camel-observation-baggage-loss.md`). Async mechanism:
   `docs/camel-producertemplate-context-propagation.md`.
-- **`camel-observation-starter`'s producer/CLIENT span** (every `<to>` endpoint call, even a single
-  synchronous hop — not just async EIPs): its span-parent lookup goes through Camel's own
-  `ActiveSpanManager`/`ObservationRegistry.getCurrentObservation()`, not Brave's `CurrentTraceContext`,
-  so the new span's context doesn't reliably carry the baggage extra. **Fixed by removing the
-  dependency entirely** (not `camel.observation.exclude-patterns` — none of the three audit layers
-  above ever needed it). Costs the route/processor-level Prometheus timers it was providing as a side
-  effect (`fulfillment_seconds` etc. — gone; a deliberate, documented tradeoff). Full investigation
-  (including the bracketing-diagnostic + A/B methodology worth reusing for this whole class of bug):
-  `docs/camel-observation-baggage-loss.md`.
-
-`MyMDCScopeDecorator.MDCContext.getValue()` has a fallback (read stale MDC when baggage is blank) that
-exists to make a broken-old-remote-era log line *look* connected — useful to know when it's masking a
-real break; don't trust `MDC.get("traceId")` alone when debugging this class of issue, read
-`CORRELATION_FIELD.getValue()` directly.
 
 ## Fulfillment pipeline (`POST /api/fulfillment`)
 
@@ -496,7 +497,7 @@ Two module-specific Boot 4 requirements:
 
 ## hc5 pool metrics / observation deprecation
 
-The camel-http pools' gauges (`PooledHttpComponent.bindTo`) now come from **`com.creed.metrics.ConnectionPoolMetrics`** (creed-common-metrics), not Micrometer's `PoolingHttpClientConnectionManagerMetricsBinder` — the whole `io.micrometer…httpcomponents.hc5` package is deprecated from Micrometer 1.17 / Boot 4.1, and Apache's replacement emits different meters and only binds via an `HttpClientBuilder`. See [[creed-platform]] for the full reasoning; meter names and tags are unchanged, so the dashboards were not touched.
+The camel-http pools' gauges (`PooledHttpComponent.bindTo`) now come from **`com.creed.simple.lb.ConnectionPoolMetrics`** (copied from creed-common-metrics, 2026-12-09), not Micrometer's `PoolingHttpClientConnectionManagerMetricsBinder` — the whole `io.micrometer…httpcomponents.hc5` package is deprecated from Micrometer 1.17 / Boot 4.1, and Apache's replacement emits different meters and only binds via an `HttpClientBuilder`. See [[creed-platform]] for the full reasoning; meter names and tags are unchanged, so the dashboards were not touched.
 
 The request observation is migrated too: `ObservationExecChainHandler` → **`new ObservationClassicExecInterceptor(observationRegistry, ObservingOptions.DEFAULT)`** from `httpclient5-observation` (needs `httpclient5` 5.6.4, pinned in the root pom).
 

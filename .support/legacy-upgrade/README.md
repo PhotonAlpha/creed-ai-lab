@@ -43,18 +43,18 @@ Camel 3.22.4 = Boot 2.7.18 + JDK 11，4.18.6 = Boot 3.5.16，4.22.3 = Boot 4.1.3
 
 ```bash
 # 0. 准备：JDK 11 / 17 / 21（默认路径在脚本里，或设 JDK11_HOME / JDK17_HOME / JDK21_HOME），Maven 3.9，能访问 Maven Central
-.support/legacy-upgrade/upgrade.sh --repo /path/to/legacy-project plan      # 看版本、JDK、recipe，不改任何东西
+.support/legacy-upgrade/upgrade.sh --repo /Users/ethan/Desktop/workspace/sourcecode/github_space/my-spring-boot-camel plan      # 看版本、JDK、recipe，不改任何东西
 
 # 1. 开始：从源分支建 upgrade/jdk21-boot4 + worktree（默认 <repo>-upgrade），基线构建，然后依次跑三段
-.support/legacy-upgrade/upgrade.sh --repo /path/to/legacy-project --source develop start
+.support/legacy-upgrade/upgrade.sh --repo /Users/ethan/Desktop/workspace/sourcecode/github_space/my-spring-boot-camel --source master start
 #    想逐段审：--to 1 只跑到段 1，看完再 continue（也可以 --to 2）
 
 # 2. 某段构建失败（退出码 4）：去 worktree 里改，改完
-.support/legacy-upgrade/upgrade.sh --repo /path/to/legacy-project continue
+.support/legacy-upgrade/upgrade.sh --repo /Users/ethan/Desktop/workspace/sourcecode/github_space/my-spring-boot-camel continue
 #    重新构建当前段；通过后把未提交的改动提交成 "Upgrade-Step: fix"，接着跑下一段。自己提交过的保持原样。
 
 # 3. 随时看进度
-.support/legacy-upgrade/upgrade.sh --repo /path/to/legacy-project status
+.support/legacy-upgrade/upgrade.sh --repo /Users/ethan/Desktop/workspace/sourcecode/github_space/my-spring-boot-camel status
 ```
 
 做完后目标分支的提交长这样，**每段的机器改动和手改分开**，可以逐个审：
@@ -164,6 +164,13 @@ upgrade: baseline - develop builds on JDK 11
 | `logging.path` | `application.yml` | 段 1 Boot；段 2/3 `LoggingFilePathFix` |
 | JUnit 4 + `@RunWith(CamelSpringBootRunner)` + `@EndpointInject(uri=)` | `OrderRouteTest` | 段 1 `TestsToJUnit5`；段 2 Camel |
 | JUnit 4 `CamelTestSupport` + `assertMockEndpointsSatisfied()` | `PriceAggregationTest` | 段 1 `TestsToJUnit5` / `TestAssertions` |
+| `Message` 上的附件（`message.addAttachment`、`exchange.getIn().getAttachment`），同名的非 Camel `addAttachment` 不动 | `UploadProcessors`、`UploadRouteTest` | 段 1 `Attachments`（按类型改名成占位符 + 加 `camel-attachments`）→ `AttachmentCalls`（文本，换成 `AttachmentMessage`） |
+| `DeadLetterChannelBuilder.setRedeliveryPolicy(new RedeliveryPolicy().disableRedelivery())` | `UploadRouteTest` | 段 1 `BuilderRedeliveryPolicy` → `BuilderRedeliveryPolicyCalls`（改成 `RedeliveryPolicyDefinition().maximumRedeliveries(0)`）；`Types` 搬 `processor.*` 的 5 个错误处理类到 `processor.errorhandler` |
+| `routeDefinition.adviceWith(ctx, builder)`、`getInputs().get(0)`、`SimpleRegistry.put(name, bean)` | `AdviceAndRegistryTest` | 段 1 `RouteDefinitionApi` → `RouteDefinitionApiCalls`（`AdviceWith.adviceWith(route, ..)`、`getInput()`）；`SimpleRegistryBind`（`bind`，只改声明为 `SimpleRegistry` 的变量） |
+| XML DSL `<setHeader headerName=>`（还有 `removeHeader` / `setProperty propertyName=` / `removeProperty`）、REST 动词 `<post uri=>` | `camel/fanout.xml`（REST 动词只在 my-spring-boot-camel 上验证过） | 段 1 `XmlDslAttributes`（→ `name=` / `path=`） |
+| `camel.component.servlet.mapping.context-path`（yml 和 `@Value`），REST 绑定 JSON 时错误码 ≥ 300 的响应体已是 JSON | `GreetingRestRoute`、`application.yml`、`RestBindingTest`（真 HTTP，映射特意不用默认的 `/camel/*`） | 段 1 `SpringBootProperties`（`ChangeSpringPropertyKey` → `camel.servlet.mapping`；`AddSpringProperty` 加 `camel.rest.skip-binding-on-error-code: true`，3.x starter 把它默认成了 false，错误体会被再编码一次） |
+| `ResponseEntity.getStatusCodeValue()`（Boot 3.5 只是废弃，Spring 7 删了：段 3 才编译失败） | `OrderController`、`OrderControllerTest` | 段 2 `SpringRemovedApis`（按类型改成占位名）→ `SpringRemovedApisCalls`（文本，`getStatusCode().value()`） |
+| 缓存着的 `@SpringBootTest` 上下文 + 另一个起真 Web 服务器的测试（Camel 4 的 servlet 把所有在跑的上下文的 REST consumer 放在一个 JVM 级注册表里 → `Duplicate request path for servlet:/...`） | `OrderRouteTest` | 不是改名，recipe 不处理：其他 `@SpringBootTest` 类加 `@DirtiesContext(AFTER_CLASS)`（fixture 已加）。真实工程到段 2 遇到就手改 |
 
 改了 `rewrite.yml` 以后，把 fixture 整个跑一遍：
 
@@ -172,7 +179,7 @@ rm -rf tmp/legacy-fixture tmp/legacy-fixture-upgrade tmp/legacy-fixture-upgrade-
 cp -R .support/legacy-upgrade/fixture tmp/legacy-fixture
 (cd tmp/legacy-fixture && git init -q -b main && git add -A && git commit -qm "legacy app")
 .support/legacy-upgrade/upgrade.sh --repo tmp/legacy-fixture --worktree tmp/legacy-fixture-upgrade start
-grep "Tests run:.*Fail" tmp/legacy-fixture-upgrade-logs/build-stage*.log | grep -v "Tests run: 0"   # 每段 3 个
+grep "Tests run:.*Fail" tmp/legacy-fixture-upgrade-logs/build-stage*.log | grep -v "Tests run: 0"   # 每段 9 个
 ```
 
 真实工程上发现的新写法，最好也补一个进 fixture，这样它就一直被验证。
@@ -188,6 +195,11 @@ upgrade.sh --repo <repo> continue                   # 从第 n 段重新 rewrite
 ```
 
 原则和 branch-sync 一样：**纯改名 / 搬家的修复一律写成 recipe**，只有 recipe 表达不了的才手改。
+
+声明式 recipe 改不了调用的接收者（`m.addAttachment(..)` → `x.getIn(AttachmentMessage.class).addAttachment(..)`），纯文本替换又
+分不清类型（JavaMail 的 `MimeMessageHelper.addAttachment` 同名）。办法是两步：先用按类型匹配的 `ChangeMethodName` 把**只属于
+Camel 类型**的调用改成占位名（`camel3Attachment_*`、`camel3RedeliveryPolicy_set`），再在段末用 `FindAndReplace` 按占位名改文本。
+段做完后代码里还剩占位名 = 文本那步没认出的写法，手改。
 
 ## 7. 踩到的坑（都已处理，2026-12-04 用 fixture 跑出来的）
 
