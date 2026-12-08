@@ -253,6 +253,14 @@ rides an HTTP header. This is deliberate (curl with no propagation headers still
 trace id), but it means the value only survives where something correctly threads Brave's ambient
 `CurrentTraceContext` — **not** wherever a library builds its own parent-span lookup.
 
+**Tracing was a no-op until 2026-12-08** (`noopTracer` in `/actuator/beans`): Boot 4.1 needs
+`spring-boot-micrometer-tracing-brave` besides the bridge. Before it, every trace id in the logs was TracingFilter's
+`MDC.put` (a plain ThreadLocal, lost on any pool thread) and `correlationTraceId` was never set.
+**`CompletableFuture` (measured)**: `runAsync(r)` / `thenRunAsync(r)` without an executor run on the common pool and
+lose the trace; pass a propagating executor to EVERY `*Async` stage - `aggregatePoolA`/`notificationPoolB`
+(`TaskDecorator`: child span), `ContextExecutorService.wrap(pool, snapshotFactory::captureAll)` (same span) - or wrap
+the task on the calling thread: `ContextSnapshotFactory.builder().build().captureAll().wrap(r)`.
+
 Two real breaks from this, both documented in depth:
 
 - **`ProducerTemplate.asyncRequestBody*`** (pool threads): fixed via a context-propagating executor
