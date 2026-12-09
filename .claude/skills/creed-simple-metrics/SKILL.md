@@ -49,6 +49,12 @@ sees 4. Spies: `doThrow(..).when(spy).m(..)`, never `when(spy.m(..))` (runs the 
 `@EndpointInject("mock:direct:x") MockEndpoint` / `@Produce("direct:x") ProducerTemplate` fields work in
 `CamelTestSupport` (post-processed per test, after the context is built) and resolve to the same instance the auto-mock
 records into (`TutorialBasicAndDispatchRouteTest`); fixed URIs only - a name built at runtime stays `getMockEndpoint(..)`.
+AdviceWith on a loaded XML route (`FulfillmentAdviceWithTest`): `withUseAdviceWith(true)` in `configureTest`, then
+`AdviceWith.adviceWith(context, "<route id>", a -> ..)` and `context.start()` in the test. `weaveByToUri(..).replace()`
+reaches a `<to>` inside a multicast; `interceptSendToEndpoint(..).skipSendToOriginalEndpoint()` catches a wireTap send and
+keeps it async. **`weaveByToString` matches enclosing EIPs too** - `.*fooProcessor.*` hits the `<choice>` whose
+`toString()` lists it, weaving twice (and moving `weaveAddLast`); match the node itself (`process\[ref:foo\]`). The
+`AdviceWithTasks` INFO lines show every match - read them when a mock counts double.
 
 ## Two downstream-call patterns coexist
 
