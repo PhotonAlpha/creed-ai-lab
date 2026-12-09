@@ -40,6 +40,12 @@ Single processors (not a production route): a Java-DSL `createRouteBuilder()` pe
 `direct:<processor> -> process(..) -> direct:next-*`, with `direct:next-*` mocked and skipped - the mock is where the test
 reads the output (`*ProcessorsRouteTest`, `CheckoutProcessorRouteTest`: hops are `direct:hop-*` mocks that reply a JSON
 String or throw `HttpOperationFailedException`, which `doCatch` sees like a real camel-http failure).
+Mockito instead of / next to `MockEndpoint` (`FulfillmentMockitoRouteTest`): `@ExtendWith(MockitoExtension.class)` +
+`@Mock`/`@Spy` fields are ready before `bindToRegistry` (Mockito's beforeEach runs before Camel's context manager);
+`when(..)` in the test method before the send, `verify(..)` after, `timeout(..)` / `after(..).never()` for wireTap /
+parallel threads. RestClient: `@Mock(answer = RETURNS_DEEP_STUBS)`, one `when` per `uri(..)`; verify the LAST link
+(`verify(rc.get().uri(u).retrieve()).body(..)`) - the intermediate calls made while stubbing count, `times(2)` on `get()`
+sees 4. Spies: `doThrow(..).when(spy).m(..)`, never `when(spy.m(..))` (runs the real method).
 
 ## Two downstream-call patterns coexist
 

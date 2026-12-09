@@ -31,6 +31,11 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 - 2026-12-09: **Processor tests on Java-DSL `RouteBuilder`s** (asked for): `FulfillmentProcessorsRouteTest` (8),
   `CheckoutProcessorRouteTest` (5, all five bean methods incl. 4xx/5xx/transport failure), `TutorialProcessorsRouteTest`
   (12). Each processor in its own route, output read from a mocked-and-skipped `direct:next-*`. Mutation-checked.
+- 2026-12-09: `FulfillmentMockitoRouteTest` (4): the whole fulfillment pipeline on Mockito (deep-stubbed RestClient,
+  spies, mocked notification processor). **Open, found by it (not fixed, production behaviour):** an exception in
+  `enrich-shipping` / `enrich-risk` is swallowed by `EnrichmentAggregateStrategy` (never checks
+  `newExchange.getException()`) unless the failing branch finishes first - the client gets a 200 with the unenriched
+  base nested as that branch's fragment, and the notification still fires. Timing-dependent.
 - 2026-12-09: **Brave actually runs now; `creed-common-metrics` removed** (asked for: `asyncRequestBody` logged no
   traceId). Root cause: Boot 4 keeps `BraveAutoConfiguration` in `spring-boot-micrometer-tracing-brave`, which was
   missing - with only the bridge the tracer was noop, `TracingConfig` / `MyMDCScopeDecorator` did nothing and the MDC
