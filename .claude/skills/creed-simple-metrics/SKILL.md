@@ -46,6 +46,9 @@ Mockito instead of / next to `MockEndpoint` (`FulfillmentMockitoRouteTest`): `@E
 parallel threads. RestClient: `@Mock(answer = RETURNS_DEEP_STUBS)`, one `when` per `uri(..)`; verify the LAST link
 (`verify(rc.get().uri(u).retrieve()).body(..)`) - the intermediate calls made while stubbing count, `times(2)` on `get()`
 sees 4. Spies: `doThrow(..).when(spy).m(..)`, never `when(spy.m(..))` (runs the real method).
+`@EndpointInject("mock:direct:x") MockEndpoint` / `@Produce("direct:x") ProducerTemplate` fields work in
+`CamelTestSupport` (post-processed per test, after the context is built) and resolve to the same instance the auto-mock
+records into (`TutorialBasicAndDispatchRouteTest`); fixed URIs only - a name built at runtime stays `getMockEndpoint(..)`.
 
 ## Two downstream-call patterns coexist
 

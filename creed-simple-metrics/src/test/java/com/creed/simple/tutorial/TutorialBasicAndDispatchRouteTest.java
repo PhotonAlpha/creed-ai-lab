@@ -5,6 +5,9 @@ import com.creed.simple.tutorial.processor.DispatchResponseProcessor;
 import com.creed.simple.tutorial.processor.OrderEnrichProcessor;
 import com.creed.simple.tutorial.processor.OrderValidateProcessor;
 import org.apache.camel.CamelExecutionException;
+import org.apache.camel.EndpointInject;
+import org.apache.camel.Produce;
+import org.apache.camel.ProducerTemplate;
 import org.apache.camel.RoutesBuilder;
 import org.apache.camel.component.mock.MockEndpoint;
 import org.apache.camel.spi.Registry;
@@ -30,8 +33,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *   <li>{@code direct:api2-place-order} - {@code withMockEndpointsAndSkip}: the mock is the only receiver, the
  *       sub-route is not even loaded. What the test checks is whether the {@code <filter>} let the order through.</li>
  * </ul>
+ *
+ * <p>The mocks and the entry points are injected fields: {@code CamelTestSupport} runs Camel's bean post-processor over
+ * the test instance once the context of each test is built, so {@link EndpointInject} / {@link Produce} fields are
+ * fresh per test. {@code mock:direct:api1-enrich} resolves to the SAME {@link MockEndpoint} the auto-mock records
+ * into (one endpoint registry, normalised URIs) - that is what makes the expectations below bite.
  */
 class TutorialBasicAndDispatchRouteTest extends CamelTestSupport {
+
+    /** The auto-mock of {@code direct:api1-enrich} (recorded, the real sub-route still runs). */
+    @EndpointInject("mock:direct:api1-enrich")
+    MockEndpoint enrich;
+
+    /** The auto-mock of {@code direct:api2-place-order} (skipped). */
+    @EndpointInject("mock:direct:api2-place-order")
+    MockEndpoint placeOrder;
+
+    /** A ProducerTemplate bound to one endpoint: {@code api1.requestBody(body)} needs no URI. */
+    @Produce("direct:api1-basic")
+    ProducerTemplate api1;
+
+    @Produce("direct:api2-dispatch")
+    ProducerTemplate api2;
 
     @Override
     public void configureContext(CamelContextConfiguration configuration) {
@@ -61,14 +84,12 @@ class TutorialBasicAndDispatchRouteTest extends CamelTestSupport {
     @Test
     @SuppressWarnings("unchecked")
     void api1ValidatesThenHandsOverToTheEnrichSubRoute() throws Exception {
-        MockEndpoint enrich = getMockEndpoint("mock:direct:api1-enrich");
         enrich.expectedMessageCount(1);
         // set by orderValidateProcessor before the <to>
         enrich.expectedHeaderReceived("orderId", "o-1");
         enrich.expectedHeaderReceived("validated", true);
 
-        Map<String, Object> reply = template.requestBody("direct:api1-basic",
-                Map.of("orderId", "o-1", "amount", 120.5, "channel", "WEB"), Map.class);
+        Map<String, Object> reply = api1.requestBody(Map.of("orderId", "o-1", "amount", 120.5, "channel", "WEB"), Map.class);
 
         enrich.assertIsSatisfied();
         // not skipped: the reply is what the real api1-enrich-order route built
@@ -83,13 +104,12 @@ class TutorialBasicAndDispatchRouteTest extends CamelTestSupport {
 
     @Test
     void api1AnInvalidOrderNeverReachesTheSubRoute() throws Exception {
-        MockEndpoint enrich = getMockEndpoint("mock:direct:api1-enrich");
         enrich.expectedMessageCount(0);
 
-        assertThatThrownBy(() -> template.requestBody("direct:api1-basic", Map.of("amount", 10)))
+        assertThatThrownBy(() -> api1.requestBody(Map.of("amount", 10)))
                 .isInstanceOf(CamelExecutionException.class)
                 .cause().isInstanceOf(IllegalArgumentException.class).hasMessage("orderId must not be null");
-        assertThatThrownBy(() -> template.requestBody("direct:api1-basic", Map.of("orderId", "o-2", "amount", 0)))
+        assertThatThrownBy(() -> api1.requestBody(Map.of("orderId", "o-2", "amount", 0)))
                 .cause().hasMessage("amount must be greater than 0");
 
         enrich.assertIsSatisfied();
@@ -110,15 +130,13 @@ class TutorialBasicAndDispatchRouteTest extends CamelTestSupport {
     @SuppressWarnings("unchecked")
     void api2PicksALaneAndPlacesOnlyOrdersPastTheFilter(int amount, String channel, String lane, boolean placed)
             throws Exception {
-        MockEndpoint placeOrder = getMockEndpoint("mock:direct:api2-place-order");
         placeOrder.expectedMessageCount(placed ? 1 : 0);
         if (placed) {
             // the lane header is already set by <choice> when the filter hands the order over
             placeOrder.expectedHeaderReceived("lane", lane);
         }
 
-        Map<String, Object> reply = template.requestBody("direct:api2-dispatch",
-                Map.of("orderId", "o-9", "amount", amount, "channel", channel), Map.class);
+        Map<String, Object> reply = api2.requestBody(Map.of("orderId", "o-9", "amount", amount, "channel", channel), Map.class);
 
         placeOrder.assertIsSatisfied();
         assertThat(reply)
