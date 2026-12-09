@@ -46,8 +46,9 @@ mvn -pl <module> spring-boot:run -Dspring-boot.run.profiles=primary \
 - Monitoring: `docker compose -f monitoring/docker-compose.yml up -d` (Grafana 3000, Prometheus 9090,
   collector 4318/8889, Tempo 3200, Loki 3100).
 - JDK17 → JDK21 branch sync: `.support/branch-sync/sync.sh --source <jdk17> --target <jdk21> daily` (shadow branch +
-  OpenRewrite, `rewrite.yml` + own Java recipes in `recipes/`, `--optional powermock`; run record JSON / `SYNC_PSQL`).
-  Design, steps and pitfalls: `.support/branch-sync/README.md`.
+  OpenRewrite, `rewrite.yml` + own Java recipes in `recipes/`, per-project `project-rewrite.yml`, `--optional powermock`;
+  run record JSON / `SYNC_PSQL`). Design and pitfalls: `.support/branch-sync/README.md`; step-by-step runbook (daily sync,
+  conflicts, rerere), worked on ruoyi-vue-pro: `.support/branch-sync/GUIDE.md`.
 - One-off legacy upgrade JDK 11 / Boot 2 / Camel 2 → JDK 21 / Boot 4.1 / Camel 4.22:
   `.support/legacy-upgrade/upgrade.sh --repo <project> --source <branch> start` (three stages, each on a Boot × Camel
   × JDK combination Camel is built against; `continue` after a hand fix). Verify recipe changes on `fixture/`:

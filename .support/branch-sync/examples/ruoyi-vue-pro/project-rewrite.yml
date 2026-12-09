@@ -1,0 +1,83 @@
+---
+# ruoyi-vue-pro (master-jdk17, Boot 3.5.16) -> JDK21 / Boot 4.1.1: what only this project needs.
+# Copied to .support/branch-sync/project-rewrite.yml on the ruoyi jdk21 branch; sync.sh appends it to rewrite.yml and
+# runs com.creed.sync.Project AFTER com.creed.sync.Jdk17ToJdk21. Every entry was a compile error, a dependency that does
+# not resolve, or an unpinned version in the 2026-12-09 dry run; the reference for the fixes is upstream's own
+# hand migration, origin/master-jdk25 (Boot 4.1.2).
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.Project
+displayName: ruoyi-vue-pro specific Boot 4 migration
+recipeList:
+  - com.creed.sync.ruoyi.Boot4Starters
+  - com.creed.sync.ruoyi.Redisson
+  - com.creed.sync.ruoyi.MybatisPlusJackson3
+  - com.creed.sync.ruoyi.PinVersions
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.ruoyi.Boot4Starters
+displayName: third-party Boot 3 starters -> their Boot 4 artifacts
+description: >-
+  Same version, new artifact: the libraries publish one starter per Boot generation. Managed in yudao-dependencies,
+  used without a version in the modules - changeManagedDependency covers both.
+recipeList:
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      { oldGroupId: com.alibaba, oldArtifactId: druid-spring-boot-3-starter, newArtifactId: druid-spring-boot-4-starter, changeManagedDependency: true }
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      { oldGroupId: com.baomidou, oldArtifactId: mybatis-plus-spring-boot3-starter, newArtifactId: mybatis-plus-spring-boot4-starter, changeManagedDependency: true }
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      { oldGroupId: com.baomidou, oldArtifactId: dynamic-datasource-spring-boot3-starter, newArtifactId: dynamic-datasource-spring-boot4-starter, changeManagedDependency: true }
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      { oldGroupId: org.jeecgframework.jimureport, oldArtifactId: jimureport-spring-boot3-starter, newArtifactId: jimureport-spring-boot4-starter, changeManagedDependency: true }
+  - org.openrewrite.maven.ChangeDependencyGroupIdAndArtifactId:
+      { oldGroupId: org.jeecgframework.jimureport, oldArtifactId: jimubi-spring-boot3-starter, newArtifactId: jimubi-spring-boot4-starter, changeManagedDependency: true }
+  # druid's Boot 4 starter moved its packages with the artifact (DruidStatProperties, DruidDataSourceAutoConfigure)
+  - org.openrewrite.java.ChangePackage:
+      { oldPackageName: com.alibaba.druid.spring.boot3, newPackageName: com.alibaba.druid.spring.boot4, recursive: true }
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.ruoyi.Redisson
+displayName: Redisson back on its default Spring Data adapter
+description: >-
+  On Boot 3.5 the project excludes redisson-spring-data-41 (Spring Data Redis 4.x) and pins redisson-spring-data-35;
+  Boot 4 IS Spring Data Redis 4, so the default comes back. RedissonAutoConfigurationV2 is the Boot 3 auto-configuration,
+  V4 the Boot 4 one (referenced in @AutoConfiguration(before = ..) and the test base classes).
+recipeList:
+  - org.openrewrite.maven.RemoveExclusion:
+      { groupId: org.redisson, artifactId: redisson-spring-boot-starter, exclusionGroupId: org.redisson, exclusionArtifactId: redisson-spring-data-41 }
+  - org.openrewrite.maven.RemoveManagedDependency: { groupId: org.redisson, artifactId: redisson-spring-data-35 }
+  - org.openrewrite.maven.RemoveDependency: { groupId: org.redisson, artifactId: redisson-spring-data-35 }
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: org.redisson.spring.starter.RedissonAutoConfigurationV2
+      newFullyQualifiedTypeName: org.redisson.spring.starter.RedissonAutoConfigurationV4
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.ruoyi.MybatisPlusJackson3
+displayName: MyBatis-Plus JSON columns on Jackson 3
+description: >-
+  JacksonTypeHandler is MyBatis-Plus' Jackson 2 handler; Jackson3TypeHandler takes a tools.jackson ObjectMapper
+  (JsonUtils' one, set in YudaoMybatisAutoConfiguration). The codegen templates (*.vm) emit the annotation into
+  generated DOs - text, not Java, so a text replacement.
+recipeList:
+  - org.openrewrite.java.ChangeType:
+      oldFullyQualifiedTypeName: com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler
+      newFullyQualifiedTypeName: com.baomidou.mybatisplus.extension.handlers.Jackson3TypeHandler
+  - org.openrewrite.text.FindAndReplace:
+      find: '\bJacksonTypeHandler\b'
+      replace: Jackson3TypeHandler
+      regex: true
+      filePattern: '**/src/main/resources/codegen/**/*.vm'
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.ruoyi.PinVersions
+displayName: versions the ruoyi jdk21 branch runs
+description: >-
+  Two kinds. Libraries with a Boot 4 line (the same choice as upstream master-jdk25). And the values an upstream recipe
+  picks as "newest on the day" (UpgradeToJava21's plugin upgrades: surefire 3.6.1 / compiler 3.16.0; UpgradeSpringBoot_4_0's
+  kotlin / springdoc): pinned to what the 2026-12-09 run chose, or the next release would change the shadow by itself.
+recipeList:
+  - org.openrewrite.maven.ChangePropertyValue: { key: springdoc.version, newValue: 3.2.0 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: easy-trans.version, newValue: 4.0.2 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: spring-boot-admin.version, newValue: 4.1.5 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: kotlin.version, newValue: 2.2.21 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: maven-surefire-plugin.version, newValue: 3.6.1 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: maven-compiler-plugin.version, newValue: 3.16.0 }

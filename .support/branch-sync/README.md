@@ -7,6 +7,9 @@
 > 本文是在 `develop/spring-boot-3-traceid-1` 上做的 PoC 的完整记录（2026-11-30 ~ 12-01），所有结论都在本地跑过。
 >
 > 工具在 `master-jdk21` 的 `.support/branch-sync/`：`sync.sh`、`rewrite.yml`、`schema.sql`、`recipes/`（自写 Java recipe）和本文。
+>
+> **照着做的操作手册（接入一个新项目、每天同步、冲突与 rerere 的每一步）见 [`GUIDE.md`](GUIDE.md)**，
+> 以 ruoyi-vue-pro（22 模块、Boot 3.5.16）为例完整跑过（2026-12-09）；项目专用 recipe 的例子在 `examples/ruoyi-vue-pro/`。
 > 文中的 PoC 分支（`sync-poc/jdk17`、`sync-poc/jdk21`、`sync-poc/shadow`）和样例工程 `tmp/powermock-poc` **只在本地**，没有推送；
 > 例子里的命令都显式带上了这几个分支名。
 
@@ -57,15 +60,22 @@ jdk21  ──●──●──────●──────●────�
 | # | Recipe | 作用 | 来源 |
 |---|---|---|---|
 | 1 | `com.creed.sync.LocalRules` | 删掉只为旧栈存在的 workaround（Camel 3 on Boot 3 要钉的 javax JAXB）。放最前：否则 Camel recipe 会先把它"迁移"成 jakarta 依赖留下来 | 自写 |
-| 2 | `org.openrewrite.java.migrate.UpgradeToJava21` | Java 21 | rewrite-migrate-java 3.42.1 |
-| 3 | `org.apache.camel.upgrade.CamelMigrationRecipe` | Camel 3→4.23：Java API（`adapt()`→`getCamelContextExtension()`）、依赖、`<routes>` XML | camel-upgrade-recipes 4.23.0 |
-| 4 | `org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0` | Boot 3.5→4.0（含 Spring Cloud 2025.1、Security 7、模块化 starter、类搬家） | rewrite-spring 6.37.1 |
-| 5 | `org.openrewrite.java.jackson.UpgradeJackson_2_3` | `com.fasterxml.jackson`→`tools.jackson`、`JsonProcessingException`→`JacksonException`、`asText`→`asString`、`elements()`→`values()`、`fields()`→`properties()`、删除等于新默认值的 feature 开关 | rewrite-jackson 1.29.0 |
-| 6 | `com.creed.sync.CommonsLang` | commons-lang 2 → lang3；lang3 3.17（Boot 3.5）→ 3.20（Boot 4.1）的弃用替换（§4.1.1） | 自写 + rewrite-apache 2.30.0 + 自写 Java recipe |
-| 7 | `com.creed.sync.CamelSpringXml` | 官方 recipe 不碰的 `<camelContext>` XML 改名 | 自写 |
-| 8 | `com.creed.sync.Boot41Relocations` | Boot 4.1 / Security 7 搬家的类（没有 4.1 recipe） | 自写 |
-| 9 | `com.creed.sync.Boot4Config` | 修上游 recipe 的一个 bug + Jackson 3 默认值（§7） | 自写 |
-| 10 | `com.creed.sync.PinVersions` | 最后把版本属性钉成 jdk21 实际用的（Boot 4.1.1、Cloud 2025.1.3、Camel 4.23.0） | 自写 |
+| 2 | `com.creed.sync.jackson.JavaTimeModuleChainToSimpleModule` | 作为调用链接收者的 `new JavaTimeModule()` → `new SimpleModule()`：rewrite-jackson 删它时把 `.addSerializer(..)` 链一起删了。**必须在 4 之前**——4 内部已经跑了 `UpgradeJackson_2_3` | 自写 Java recipe（2026-12-09，ruoyi） |
+| 3 | `org.openrewrite.java.migrate.UpgradeToJava21` | Java 21 | rewrite-migrate-java 3.42.1 |
+| 4 | `org.apache.camel.upgrade.CamelMigrationRecipe` | Camel 3→4.23：Java API（`adapt()`→`getCamelContextExtension()`）、依赖、`<routes>` XML | camel-upgrade-recipes 4.23.0 |
+| 5 | `org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0` | Boot 3.5→4.0（含 Spring Cloud 2025.1、Security 7、模块化 starter、部分类搬家；经 Framework 7 也跑了 Jackson 2→3） | rewrite-spring 6.37.1 |
+| 6 | `org.openrewrite.java.jackson.UpgradeJackson_2_3` | `com.fasterxml.jackson`→`tools.jackson`、`JsonProcessingException`→`JacksonException`、`asText`→`asString`、`elements()`→`values()`、`fields()`→`properties()`、删除等于新默认值的 feature 开关 | rewrite-jackson 1.29.0 |
+| 7 | `com.creed.sync.Jackson3Fixes` | 6 留下的：Jackson 3 挪了包的 80 个类（`ser.std.NumberSerializer`→`ser.jdk`…，生成的表）、`getCurrentName/Value()`→`currentName/Value()` | 自写 + 生成（2026-12-09） |
+| 8 | `com.creed.sync.CommonsLang` | commons-lang 2 → lang3；lang3 3.17（Boot 3.5）→ 3.20（Boot 4.1）的弃用替换（§4.1.1） | 自写 + rewrite-apache 2.30.0 + 自写 Java recipe |
+| 9 | `com.creed.sync.CamelSpringXml` | 官方 recipe 不碰的 `<camelContext>` XML 改名 | 自写 |
+| 10 | `com.creed.sync.generated.Boot4Relocations` | Boot 3.5.16→4.1.1 搬家的**全部** 1134 个类（214 个整包 + 395 个单类），从 jar 算出来（`recipes/gen-relocations.sh`），`RelocateTypes` 一遍过 | 生成（2026-12-09） |
+| 11 | `com.creed.sync.Boot41Relocations` | Boot 4.1 / Security 7 搬家的类（没有 4.1 recipe；大部分已被 10 覆盖，保留无害） | 自写 |
+| 12 | `com.creed.sync.Boot4Config` | 修上游 recipe 的一个 bug + Jackson 3 默认值（§7）；`application.yml` 和 `.yaml` | 自写 |
+| 13 | `com.creed.sync.PinVersions` | 最后把版本钉成 jdk21 实际用的（Boot 4.1.1——`spring-boot.version` / `spring.boot.version` 两种属性名、Cloud 2025.1.3、Camel 4.23.0）；删掉上游 recipe 写进 `<dependencies>` 的 Boot / Jackson 版本字面量（"当天最新的 4.0.x / 3.1.x"，不确定）；去重复依赖 | 自写 |
+
+项目专用的（第三方 starter 的 Boot 4 版本、项目自己的属性）不进这里：放 target 分支的 `.support/branch-sync/project-rewrite.yml`，
+定义 `com.creed.sync.Project`，`sync.sh` 把它拼在本文件后面、在上表**之后**运行（`SYNC_PROJECT_CONFIG` 可改路径），内容计入 recipe 哈希。
+例子：`examples/ruoyi-vue-pro/project-rewrite.yml`（GUIDE §2.4、§6.2）。
 
 #### 4.1.1 Commons Lang（`com.creed.sync.CommonsLang`）
 
@@ -104,6 +114,9 @@ rewrite 出不同的 pom，违反确定性（§2）。这里 lang3 交给 Boot B
 | `recipes/pom.xml` | `com.creed.sync:creed-sync-recipes:1.0.0`，独立 Maven 工程，**不在根 reactor 里**；`rewrite-java` 8.90.2 `provided`（运行时由插件提供） |
 | `recipes/src/main/java/com/creed/sync/lang3/StringUtilsToStrings.java` | 40 个弃用签名 → `Strings.CS/CI`，用 `JavaTemplate` 生成新调用并补 import |
 | `recipes/src/test/java/.../StringUtilsToStringsTest.java` | 5 个 `RewriteTest`：CS/CI、可变参数、不该动的重载保留 import、无事可做、lang 2 链式（见下） |
+| `recipes/src/main/java/com/creed/sync/jackson/JavaTimeModuleChainToSimpleModule.java` | 见上表第 2 行；测试 2 个 |
+| `recipes/src/main/java/com/creed/sync/relocate/RelocateTypes.java` | 读一张 TSV 搬家表（`type`/`package` 旧→新），每个文件只看一次它用到的类型，命中才跑 `ChangeType` / `ChangePackage`。600 条声明式步骤每条都扫全部文件：ruoyi 从 4 分钟变成 20 分钟以上。顺带修了 `ChangeType` 在文件已有同名类时仍加 import 的问题。测试 4 个，含"从 YAML 加载、option 全部绑定上" |
+| `recipes/gen-relocations.sh` → `src/main/resources/META-INF/creed-sync/*.tsv` | 生成 Boot / Jackson 搬家表：旧 jar 有、新 jar 同名位置没有的类 → 新 jar 里唯一同名（Boot 另试 `Data` 前缀）的类。版本变了就重跑。包装它们的两个 recipe 在 `META-INF/rewrite/relocations.yml`（随 jar 自动加载） |
 
 几个设计点：
 
@@ -114,6 +127,8 @@ rewrite 出不同的 pom，违反确定性（§2）。这里 lang3 交给 Boot B
 - **lang 2 的 `containsAny(String, String)` 不能改**：它的意思是"包含其中**任一字符**"，lang3 `Strings.CS.containsAny(cs, String...)` 是"包含任一**子串**"。
   精确匹配天然避开了它（`String` 版本对应的是 `(String, String[])`），链式测试专门锁住这一点。
 - **`commons-lang3` 是 compile 依赖**：`JavaTemplate` 用 `JavaParser.classpath("commons-lang3")` 做类型解析，要在 recipe 的运行时 classpath 上。
+- **编译必须带 `-parameters`**（`maven.compiler.parameters`）：OpenRewrite 按构造器**参数名**绑定 YAML 里的 option，
+  没有它 `RelocateTypes(table)` 拿到 null——`Recipe validation error ... table: is required`，那一步被跳过，插件退出 0（2026-12-09）。
 - **测试依赖对齐 JUnit**：`rewrite-test` 8.90.2 带 jupiter-api 5.14.x，engine 版本不一致时 surefire fork 直接报
   `NoClassDefFoundError: org/junit/platform/engine/OutputDirectoryCreator` → pom 里 import `junit-bom 5.14.4`。
 
@@ -179,16 +194,19 @@ export SYNC_OPTIONAL=powermock      # 或环境变量（CI 里统一打开）
 | `sync.sh init` | 第一次：rewrite 当前 jdk17 → 无父提交的 `S0`；在 jdk21 上 `merge -s ours --allow-unrelated-histories S0`（"jdk21 已含它的迁移"）。打印 S0 与 jdk21 的差异 = 现有的人工修复清单 |
 | `sync.sh daily [--apply]` | jdk17 没变 → 退出；否则 rewrite 新 HEAD → shadow 加一个提交 → 从 jdk21 建 `sync/jdk21-<sha>` → `merge shadow`（rerere 开）→ 在 JDK21 上 `mvn install`。`--apply` = 直接快进 jdk21（PoC 里代替"合并 PR"） |
 | `sync.sh finish [--apply]` | 冲突手工解决并 commit 后，继续构建 / 应用 |
+| `sync.sh resume [--apply]` | 不 rewrite，把 target 还没包含的 shadow 合进新的 sync 分支（冲突照常停下）：CI 上冲突了、shadow 已推到远端，在自己机器上复现那次合并，解完 `finish`（GUIDE §3.7） |
 | `sync.sh check` | 漂移检查：再 rewrite 一次 shadow 上次记录的 jdk17 提交，tree 必须完全相同 |
 | `sync.sh reconcile` | （DB）把 shadow 提交已进入 jdk21 的未完成日标为 `COMPLETED / MERGED`，完成人 = 把它合进来的那个提交的作者。每次 init/daily/finish 结束时自动跑 |
 | `sync.sh days [N]` | （DB）最近 N 天（默认 14）：完成没有、怎么完成、谁完成、该谁处理 |
 | `sync.sh mark DATE COMPLETED\|SKIPPED [NOTE]` | （DB）手工关闭某一天，完成人 = `SYNC_ACTOR` |
 | `sync.sh assign DATE WHO` | （DB）指定某一天由谁处理 |
 
-所有命令都接受分支参数 `--source` / `--target` / `--shadow`（见 §4.3），以及 `--optional NAME[,NAME]`（可选 recipe，见 §4.1.3），放在命令前后都行。
+所有命令都接受分支参数 `--source` / `--target` / `--shadow`（见 §4.3），`--optional NAME[,NAME]`（可选 recipe，见 §4.1.3），
+以及 `--remote NAME`（`SYNC_REMOTE`：跑之前 fetch 并把 `NAME/<target>`、`NAME/<shadow>` 取进本地分支，跑完 `--atomic` 推回 shadow /
+sync 分支 / 被 `init`、`--apply` 移动的 target；CI 用，GUIDE §3.7），放在命令前后都行。
 
 退出码：`0` 完成/无事可做，`2` 冲突，`3` rewrite 失败（含 recipe 参数校验错误），`4` 构建失败，`1` 其他错误（含分支名不对）。
-其他环境变量：`REWRITE_JAVA_HOME`、
+其他环境变量：`SYNC_PROJECT_CONFIG`（项目 recipe 文件，默认 `<脚本目录>/project-rewrite.yml`，没有就不用）、`REWRITE_JAVA_HOME`、
 `BUILD_JAVA_HOME`、`SYNC_BUILD_CMD`、`SYNC_WORK_DIR`（默认见 §4.3）、
 `SYNC_ACTOR`（运行者，默认 git 身份）、`SYNC_PSQL`（见 §4.4）、`SYNC_ASSIGNEE`（冲突时覆盖自动指派）、
 `SYNC_DATE`（这次运行算哪一天，默认今天；只用于补录和测试）。
@@ -663,6 +681,11 @@ Reviewer Li 合并 PR → `reconcile` 把 2026-12-01 标成 `COMPLETED / MERGED`
 - **链式迁移看的是"原来的"方法类型**：`ChangePackage` 只改声明类型，参数类型还是 lang 2 的 `String`；后面的 recipe 按 lang3 签名匹配会漏 → 两种签名都匹配（§4.1.2）。
 - 基线分支已有的问题：`creed-author-server` 的测试类包名是 `java.com.creed.auth`，JVM 拒绝加载（JDK17 上一样）。
   不是同步该修的，PoC 用 `SYNC_BUILD_CMD="mvn -B -q install -Dtest=!ActuatorMetricsLoggerTest -Dsurefire.failIfNoSpecifiedTests=false"` 排除它（默认构建命令是 `mvn -B -q install`）。
+- **ruoyi-vue-pro 演练（2026-12-09）又找出 10 个缺口**，全部修进本目录，明细见 GUIDE §6.1。要点：rewrite-spring 的 Boot 4 类搬家
+  不全（→ 生成的搬家表）；上游 recipe 按"当天最新"写版本（`4.0.x` → 4.0.10，PoC 的 shadow 里也有，`check` 现在会报这两行 DRIFT，属于修复）；
+  `UpgradeSpringBoot_4_0` 会重跑 Boot 3.0 的 `JakartaEE10`，把 fastjson 1.x 兼容包换成 fastjson2（只能人工改回）。
+- **构建闸门别用 `install`**：source 与 target 的模块版本号相同时（ruoyi 都是 `2026.11-SNAPSHOT`），`install` 会用 Boot 4 的 jar 覆盖
+  本地仓库里 JDK17 那份。ruoyi 用 `SYNC_BUILD_CMD="mvn -B -q verify"`。
 - **主仓库里 `git rev-parse --git-common-dir` 返回相对路径**（相对于 `-C` 的目录，不是当前目录），worktree 里却是绝对路径 → `sync.sh` 用 `--path-format=absolute`。只在 worktree 里测过的脚本，挪到主仓库第一次跑就报 `cd: ../../.git/..: No such file or directory`。
 
 ## 8. 上生产要补的

@@ -1,0 +1,4 @@
+# test table
+type	old.api.Customizer	moved.api.Customizer
+package	old.props	moved.props
+type	old.ser.NumberSerializer	moved.ser.NumberSerializer

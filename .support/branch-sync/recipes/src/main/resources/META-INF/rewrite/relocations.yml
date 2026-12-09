@@ -1,0 +1,13 @@
+# Recipes over the generated relocation tables (recipes/gen-relocations.sh). Loaded from this jar by the rewrite plugin.
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.generated.Boot4Relocations
+displayName: Spring Boot 3.5 -> 4.1 type relocations (generated table)
+recipeList:
+  - com.creed.sync.relocate.RelocateTypes: { table: META-INF/creed-sync/boot4-relocations.tsv }
+---
+type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.generated.Jackson3Relocations
+displayName: jackson-databind 2 -> 3 type relocations after UpgradeJackson_2_3 (generated table)
+recipeList:
+  - com.creed.sync.relocate.RelocateTypes: { table: META-INF/creed-sync/jackson3-relocations.tsv }

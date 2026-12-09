@@ -18,6 +18,12 @@
 #   --source  the JDK17 branch to read: a local branch or a remote-tracking one (origin/<name>, after git fetch)
 #   --target  the JDK21 branch to merge into: must be a LOCAL branch (the script moves it with --apply / init)
 #   --shadow  the machine-only branch for this pair; default <target>-shadow. One shadow per source/target pair.
+#   --remote  NAME  (env SYNC_REMOTE) share target / shadow through a remote, e.g. origin (CI): before the run
+#             `git fetch NAME` and take NAME/<target>, NAME/<shadow> into the local branches (created when missing,
+#             fast-forwarded when behind, kept when ahead, refused when diverged); after init / daily / finish push
+#             what moved, atomically: the shadow whenever it got a commit (conflicts and failed builds included), the
+#             target after init / --apply, the sync branch when it built or failed to build. The source stays as
+#             given: pass the remote-tracking one (--source NAME/<jdk17>).
 #   --optional NAME[,NAME]  also run these optional recipes, BEFORE the base one (env SYNC_OPTIONAL); known: powermock.
 #             The shadow commit records them; `check` reruns with the recorded set. A changed set makes `daily` rewrite
 #             again even without new source commits, and also rewrites code that is already synced.
@@ -26,11 +32,15 @@
 #   sync.sh daily [--apply]   rewrite the new source HEAD, merge it into a sync branch, build it;
 #                             --apply fast-forwards target to it (stand-in for merging the PR)
 #   sync.sh finish [--apply]  after resolving a conflict by hand in the target worktree
+#   sync.sh resume [--apply]  merge the shadow the target does not contain yet, no rewrite: a run elsewhere (CI, with
+#                             --remote) ended in a conflict - redo its merge here, resolve, then finish
 #   sync.sh check             recipe drift: rewrite the source the shadow last saw again and compare
 #   sync.sh reconcile         (DB) mark days whose shadow commit reached the target as COMPLETED, by its merger
 #   sync.sh days [N]          (DB) the last N days (default 14): done or not, by whom
 #   sync.sh mark DATE COMPLETED|SKIPPED [NOTE]   (DB) close a day by hand, as $SYNC_ACTOR
 #   sync.sh assign DATE WHO   (DB) who has to deal with an open day
+#
+#   (rewrite.yml, plus project-rewrite.yml next to it when present: com.creed.sync.Project, run after the base recipe)
 #
 # Every init / daily / finish writes a JSON run record to $SYNC_WORK_DIR/runs/<date>/ (and latest.json),
 # and - when SYNC_PSQL is set - the same record plus the day's status to PostgreSQL (schema.sql).
@@ -47,17 +57,19 @@ MAIN=$(cd "$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir)/.
 usage() { awk 'NR > 1 && /^set -euo/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 1; }
 
 # --source / --target / --shadow anywhere on the command line; everything else stays positional
-OPT_SRC="" OPT_DST="" OPT_SHADOW="" OPT_OPTIONAL="" ARGS=()
+OPT_SRC="" OPT_DST="" OPT_SHADOW="" OPT_OPTIONAL="" OPT_REMOTE="" ARGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
-        --source|--target|--shadow|--optional)
+        --source|--target|--shadow|--optional|--remote)
             [ $# -ge 2 ] && [ -n "$2" ] || { echo "$1 needs a value" >&2; exit 1; }
             case "$1" in
                 --source) OPT_SRC=$2 ;; --target) OPT_DST=$2 ;; --shadow) OPT_SHADOW=$2 ;;
                 --optional) OPT_OPTIONAL=${OPT_OPTIONAL:+$OPT_OPTIONAL,}$2 ;;
+                --remote) OPT_REMOTE=$2 ;;
             esac
             shift 2 ;;
         --optional=*) OPT_OPTIONAL=${OPT_OPTIONAL:+$OPT_OPTIONAL,}${1#*=}; shift ;;
+        --remote=*) OPT_REMOTE=${1#*=}; shift ;;
         --source=*) OPT_SRC=${1#*=}; shift ;;
         --target=*) OPT_DST=${1#*=}; shift ;;
         --shadow=*) OPT_SHADOW=${1#*=}; shift ;;
@@ -79,12 +91,18 @@ case "${1:-}" in
         fi ;;
 esac
 SHADOW=${OPT_SHADOW:-${SYNC_SHADOW:-$DST-shadow}}
+REMOTE=${OPT_REMOTE:-${SYNC_REMOTE:-}}
 # the key of this pair in the run records and the database: spell the branches the same way every day
 PAIR="$SRC -> $DST"
 # per pair: pending.json, the source / target worktrees and the run records must not be shared between pairs
 WORK=${SYNC_WORK_DIR:-$MAIN/tmp/branch-sync-work/$(printf '%s' "$DST" | tr '/' '_')}
 RECIPE_CONFIG=${SYNC_RECIPE_CONFIG:-$HERE/rewrite.yml}
 RECIPE=${SYNC_RECIPE:-com.creed.sync.Jdk17ToJdk21}
+# Project-specific recipes (third-party starter renames, the project's own version properties): a file next to
+# rewrite.yml that defines com.creed.sync.Project. Appended to rewrite.yml for the run - the plugin reads one config
+# file - and active AFTER the base recipe, so rewrite.yml stays the same for every project. Optional.
+PROJECT_CONFIG=${SYNC_PROJECT_CONFIG:-$HERE/project-rewrite.yml}
+PROJECT_RECIPE=com.creed.sync.Project
 # Every version pinned: the same source must always give the same shadow tree (sync.sh check).
 REWRITE_PLUGIN=org.openrewrite.maven:rewrite-maven-plugin:6.46.1
 # Optional recipe sets: name -> the rewrite.yml recipe, and the recipe jars only it needs (not loaded otherwise, so a
@@ -166,6 +184,13 @@ check_branches() {
         || die "target branch '$DST' is not a local branch: create one first (git branch ${DST##*/} $DST) and pass --target ${DST##*/}"
     [ "$SRC" != "$DST" ] && [ "$SHADOW" != "$SRC" ] && [ "$SHADOW" != "$DST" ] \
         || die "source, target and shadow must be three different branches"
+    # a shadow is written to, so it is a local branch: "origin/x" would become a LOCAL branch named origin/x
+    local r
+    for r in $(git remote); do
+        case "$SHADOW" in "$r"/*)
+            die "shadow '$SHADOW' looks like a remote-tracking branch: name the local one (--shadow ${SHADOW#"$r"/}), add --remote $r to share it" ;;
+        esac
+    done
     # a shadow made from another source would merge that branch's code into the target
     if git show-ref --verify -q "refs/heads/$SHADOW" && [ "${SYNC_SHADOW_FORCE:-0}" != 1 ]; then
         local made_from
@@ -174,6 +199,59 @@ check_branches() {
 (renamed the source on purpose: SYNC_SHADOW_FORCE=1 once)"
     fi
     log "source $SRC -> target $DST (shadow $SHADOW)${OPTIONAL:+, optional recipes: $OPTIONAL}"
+}
+
+# ---------------------------------------------------------------- --remote: fetch before, push after
+
+# Take the remote's target and shadow into the local branches the script works on (a CI clone has neither).
+sync_from_remote() {
+    [ -n "$REMOTE" ] || return 0
+    git remote get-url "$REMOTE" >/dev/null 2>&1 || die "--remote $REMOTE: no such remote (git remote -v)"
+    log "fetching $REMOTE"
+    git fetch -q "$REMOTE" || die "git fetch $REMOTE failed"
+    adopt_remote_branch "$DST"
+    adopt_remote_branch "$SHADOW"
+}
+
+adopt_remote_branch() { # branch
+    local b=$1 r l
+    r=$(git rev-parse -q --verify "refs/remotes/$REMOTE/$b^{commit}") || return 0   # not on the remote (yet)
+    if ! l=$(git rev-parse -q --verify "refs/heads/$b^{commit}"); then
+        git update-ref "refs/heads/$b" "$r"
+        log "$b: created from $REMOTE/$b (${r:0:10})"
+    elif [ "$l" = "$r" ]; then
+        return 0
+    elif git merge-base --is-ancestor "$l" "$r"; then
+        git worktree list --porcelain | grep -qx "branch refs/heads/$b" \
+            && die "$b is checked out in a worktree and behind $REMOTE/$b: switch it away (git switch --detach) first"
+        git update-ref "refs/heads/$b" "$r" "$l"
+        log "$b: fast-forwarded to $REMOTE/$b (${r:0:10})"
+    elif git merge-base --is-ancestor "$r" "$l"; then
+        log "WARN: $b is ahead of $REMOTE/$b (not pushed yet) - keeping the local one (only init / --apply push the target)"
+    else
+        die "$b and $REMOTE/$b have diverged (local ${l:0:10}, remote ${r:0:10}): reconcile them by hand first"
+    fi
+}
+
+# What this run moved, in one atomic push. The shadow goes up even on a conflict or a failed build: the shadow commit
+# is made with the current time, so a lost one cannot be made again with the same id, and the day's merge base is gone.
+push_to_remote() {
+    [ -n "$REMOTE" ] || return 0
+    case "$COMMAND" in init|daily|resume|finish) ;; *) return 0 ;; esac
+    local refs=()
+    if [ -n "$SHADOW_SHA" ] && git show-ref -q --verify "refs/heads/$SHADOW"; then
+        refs+=("refs/heads/$SHADOW:refs/heads/$SHADOW")
+    fi
+    case "$RESULT" in INITIALIZED|APPLIED) refs+=("refs/heads/$DST:refs/heads/$DST") ;; esac
+    # the sync branch is per source commit and re-created by a rerun of the same day: forced, it is the machine's
+    case "$RESULT" in BUILT|BUILD_FAILED)
+        if [ -n "$SYNC_BRANCH" ] && git show-ref -q --verify "refs/heads/$SYNC_BRANCH"; then
+            refs+=("+refs/heads/$SYNC_BRANCH:refs/heads/$SYNC_BRANCH")
+        fi ;;
+    esac
+    [ ${#refs[@]} -gt 0 ] || return 0
+    log "pushing to $REMOTE: ${refs[*]}"
+    git push -q --atomic "$REMOTE" "${refs[@]}"
 }
 
 sync_branch() { printf 'sync/%s-%s' "${DST##*/}" "${1:0:10}"; }
@@ -197,7 +275,7 @@ authors_of() {
 # runs the plugin - e.g. the test-compile it needs). Goes into the shadow commit (Recipe-Config) and the run record,
 # so a changed recipe is visible next to the diff it causes, and `daily` rewrites again when it changed.
 recipe_hash() {
-    { cat "$RECIPE_CONFIG" "$HERE/sync.sh"; find "$LOCAL_RECIPES/pom.xml" "$LOCAL_RECIPES/src/main" -type f | LC_ALL=C sort | xargs cat; } \
+    { cat "$RECIPE_CONFIG" "$HERE/sync.sh"; [ ! -f "$PROJECT_CONFIG" ] || cat "$PROJECT_CONFIG"; find "$LOCAL_RECIPES/pom.xml" "$LOCAL_RECIPES/src/main" -type f | LC_ALL=C sort | xargs cat; } \
         | git hash-object --stdin
 }
 shadow_recipe_hash() { git log -1 --format=%B "refs/heads/$SHADOW" | sed -n 's/^Recipe-Config: //p'; }
@@ -216,7 +294,18 @@ install_local_recipes() {
 active_recipes() {
     local n list=""
     for n in $(printf '%s' "$OPTIONAL" | tr ',' ' '); do list="$list$(optional_recipe "$n"),"; done
-    echo "$list$RECIPE"
+    list="$list$RECIPE"
+    if [ -f "$PROJECT_CONFIG" ]; then list="$list,$PROJECT_RECIPE"; fi
+    echo "$list"
+}
+# rewrite.yml, plus project-rewrite.yml when there is one (it starts with its own `---`)
+effective_config() {
+    [ -f "$PROJECT_CONFIG" ] || { echo "$RECIPE_CONFIG"; return 0; }
+    # otherwise the plugin fails late with "Recipe(s) not found: com.creed.sync.Project"
+    grep -qE "^name: *$PROJECT_RECIPE *\$" "$PROJECT_CONFIG" \
+        || die "$PROJECT_CONFIG does not define $PROJECT_RECIPE (a recipe with 'name: $PROJECT_RECIPE')" 3
+    { cat "$RECIPE_CONFIG"; echo; cat "$PROJECT_CONFIG"; } > "$WORK/rewrite-effective.yml"
+    echo "$WORK/rewrite-effective.yml"
 }
 active_artifacts() {
     local n list=$RECIPE_ARTIFACTS
@@ -230,7 +319,9 @@ shadow_optional() {
 
 # rewrite(source commit) -> tree id on stdout
 rewrite_tree() {
-    local sha=$1 wt=$WORK/source
+    local sha=$1 wt=$WORK/source config
+    # checked before anything is checked out or rewritten; explicit exit: set -e does not reach into $(..)
+    config=$(effective_config) || exit 3
     install_local_recipes
     fresh_worktree "$wt" "$sha" --detach
     log "rewriting $SRC@${sha:0:10} with $(active_recipes)"
@@ -238,7 +329,7 @@ rewrite_tree() {
     # worktree has none - every project class used in a test is then untyped and type-matching recipes skip it
     # silently (found 2026-12-01: OrderIds / Stamp in OrderNumbersTest "type is missing", via FindMissingTypes).
     if ! (cd "$wt" && JAVA_HOME=$REWRITE_JAVA_HOME mvn -B -DskipTests test-compile "$REWRITE_PLUGIN:runNoFork" \
-            -Drewrite.configLocation="$RECIPE_CONFIG" \
+            -Drewrite.configLocation="$config" \
             -Drewrite.activeRecipes="$(active_recipes)" \
             -Drewrite.recipeArtifactCoordinates="$(active_artifacts)" \
             -Drewrite.exportDatatables=false) > "$REWRITE_LOG" 2>&1; then
@@ -288,7 +379,11 @@ build_and_apply() { # worktree, apply flag
         log "$DST -> ${head:0:10}"
         RESULT=APPLIED
     else
-        log "built. Push $(git -C "$wt" rev-parse --abbrev-ref HEAD) and open a PR into $DST"
+        if [ -n "$REMOTE" ]; then
+            log "built. $(git -C "$wt" rev-parse --abbrev-ref HEAD) goes to $REMOTE at the end of this run: open a PR into $DST"
+        else
+            log "built. Push $(git -C "$wt" rev-parse --abbrev-ref HEAD) and open a PR into $DST"
+        fi
         RESULT=BUILT
     fi
 }
@@ -461,6 +556,11 @@ on_exit() {
         case $code in 0) RESULT=UNKNOWN ;; 2) RESULT=CONFLICT ;; 3) RESULT=REWRITE_FAILED ;; 4) RESULT=BUILD_FAILED ;; *) RESULT=ERROR ;; esac
     fi
     if [ "$RESULT" = REWRITE_FAILED ] && [ -z "$ASSIGNEE" ]; then ASSIGNEE=$(authors_of); fi
+    # before the record: a push that fails turns a good run into exit 1 (tomorrow's run would miss today's shadow)
+    if ! push_to_remote; then
+        log "ERROR: the push to $REMOTE failed - push by hand: the shadow above all (git push $REMOTE $SHADOW)"
+        [ "$code" != 0 ] || code=1
+    fi
     rec=$(write_record "$code")
     dir=$WORK/runs/$DAY_DATE
     mkdir -p "$dir"
@@ -544,6 +644,12 @@ cmd_daily() {
     git update-ref "refs/heads/$SHADOW" "$SHADOW_SHA" "$parent"
     log "$SHADOW -> ${SHADOW_SHA:0:10}: $(git diff --shortstat "$parent" "$SHADOW_SHA")"
 
+    merge_shadow "$apply"
+}
+
+# The shadow's tip into a fresh sync branch off the target (rerere on), then build. Shared by daily and resume.
+merge_shadow() { # apply flag
+    local apply=$1 wt=$WORK/target
     SYNC_BRANCH=$(sync_branch "$SRC_SHA")
     fresh_worktree "$wt" "refs/heads/$DST" -B "$SYNC_BRANCH"
     if ! git -C "$wt" -c rerere.enabled=true -c rerere.autoUpdate=true \
@@ -560,6 +666,7 @@ cmd_daily() {
             save_pending
             log "conflicts in $wt (assigned to: ${ASSIGNEE:-nobody}):"
             printf '  %s\n' "${CONFLICTS[@]}" >&2
+            [ -z "$REMOTE" ] || [ "$COMMAND" = resume ] || log "the shadow is pushed to $REMOTE: on another machine, sync.sh --remote $REMOTE --source $SRC --target $DST resume"
             die "resolve, git add, git commit (rerere records the resolution), then: sync.sh finish" 2
         fi
     else
@@ -575,6 +682,28 @@ save_pending() {
         --argjson conflicts "$(json_array ${CONFLICTS[@]+"${CONFLICTS[@]}"})" \
         '{syncDate: $date, sourceSha: $src, previousSha: $prev, shadowSha: $shadow, syncBranch: $branch,
           assignee: $assignee, newCommits: $newCommits, conflicts: $conflicts}' > "$PENDING"
+}
+
+# Merge the shadow the target does not contain yet, without rewriting: after a run elsewhere (CI) ended in a conflict,
+# its shadow commit is on the remote but its sync worktree is not here - and `daily` would only say "already synced".
+cmd_resume() {
+    local apply=0 base
+    [ "${1:-}" = --apply ] && apply=1
+    git rev-parse --verify -q "refs/heads/$SHADOW" >/dev/null || die "no $SHADOW: run sync.sh init first"
+    SHADOW_SHA=$(git rev-parse "refs/heads/$SHADOW")
+    SRC_SHA=$(shadow_source)
+    if git merge-base --is-ancestor "$SHADOW_SHA" "refs/heads/$DST"; then
+        log "$DST already contains $SHADOW@${SHADOW_SHA:0:10}: nothing to resume"
+        NEW_COMMITS=0
+        RESULT=UP_TO_DATE
+        return 0
+    fi
+    # the source commit the target last took in: its shadow commit is the merge base
+    base=$(git merge-base "refs/heads/$DST" "$SHADOW_SHA")
+    PREV_SHA=$(git log -1 --format=%B "$base" | sed -n 's/^Source-Commit: //p')
+    [ -z "$PREV_SHA" ] || NEW_COMMITS=$(git rev-list --count "$PREV_SHA..$SRC_SHA")
+    log "resuming $SHADOW@${SHADOW_SHA:0:10} (rewrite of $SRC@${SRC_SHA:0:10}) into $DST - no rewrite"
+    merge_shadow "$apply"
 }
 
 cmd_finish() {
@@ -665,11 +794,12 @@ SQL
 }
 
 case "$COMMAND" in
-    init) check_branches; start_record; cmd_init ;;
-    daily) shift; check_branches; start_record; cmd_daily "$@" ;;
-    finish) shift; check_branches; start_record; cmd_finish "$@" ;;
-    check) check_branches; cmd_check ;;
-    reconcile) need_db; db_reconcile ;;
+    init) sync_from_remote; check_branches; start_record; cmd_init ;;
+    daily) shift; sync_from_remote; check_branches; start_record; cmd_daily "$@" ;;
+    finish) shift; sync_from_remote; check_branches; start_record; cmd_finish "$@" ;;
+    resume) shift; sync_from_remote; check_branches; start_record; cmd_resume "$@" ;;
+    check) sync_from_remote; check_branches; cmd_check ;;
+    reconcile) need_db; sync_from_remote; db_reconcile ;;
     days) shift; cmd_days "$@" ;;
     mark) shift; cmd_mark "$@" ;;
     assign) shift; cmd_assign "$@" ;;

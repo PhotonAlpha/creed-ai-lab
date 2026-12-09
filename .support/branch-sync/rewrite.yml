@@ -7,12 +7,17 @@ name: com.creed.sync.Jdk17ToJdk21
 displayName: creed JDK17 branch -> JDK21 branch
 recipeList:
   - com.creed.sync.LocalRules                               # first: some undo legacy workarounds the others would migrate
+  # before UpgradeSpringBoot_4_0, which already runs UpgradeJackson_2_3 (via UpgradeSpringFramework_7_0); that drops a
+  # JavaTimeModule receiver together with its .addSerializer(..) chain
+  - com.creed.sync.jackson.JavaTimeModuleChainToSimpleModule
   - org.openrewrite.java.migrate.UpgradeToJava21
   - org.apache.camel.upgrade.CamelMigrationRecipe          # 3.x -> 4.23.0, Java API + <routes> XML + poms
   - org.openrewrite.java.spring.boot4.UpgradeSpringBoot_4_0 # 3.5 -> 4.0.x (no 4.1 recipe yet)
   - org.openrewrite.java.jackson.UpgradeJackson_2_3
+  - com.creed.sync.Jackson3Fixes                            # what UpgradeJackson_2_3 leaves (moved classes, renamed methods)
   - com.creed.sync.CommonsLang                              # lang 2 -> lang3, lang3 3.17 (Boot 3.5) -> 3.20 (Boot 4.1)
   - com.creed.sync.CamelSpringXml                           # what the Camel recipes leave in <camelContext>
+  - com.creed.sync.generated.Boot4Relocations               # every type Boot 3.5 -> 4.1 moved (recipes/gen-relocations.sh)
   - com.creed.sync.Boot41Relocations                        # classes Boot 4.1 / Security 7 moved, no recipe covers
   - com.creed.sync.Boot4Config                              # config: an upstream recipe bug + Jackson 3 defaults
   - com.creed.sync.PinVersions                              # last: the exact versions the jdk21 branch runs
@@ -65,6 +70,29 @@ recipeList:
       newFullyQualifiedTypeName: org.springframework.security.config.annotation.web.configurers.oauth2.server.authorization.OAuth2AuthorizationServerConfigurer
 ---
 type: specs.openrewrite.org/v1beta/recipe
+name: com.creed.sync.Jackson3Fixes
+displayName: What UpgradeJackson_2_3 (rewrite-jackson 1.29.0) leaves behind
+description: >-
+  Found on ruoyi-vue-pro (2026-12-09), each a compile error after the upstream recipe. The class moves are generated
+  from the jars (recipes/gen-relocations.sh: ser.std.NumberSerializer -> ser.jdk, deser.std.StringDeserializer -> deser.jdk
+  ...); the method renames are Jackson 2's deprecated getters, gone in 3 (JsonStreamContext became TokenStreamContext,
+  the type rename is upstream's, the methods were not).
+recipeList:
+  - com.creed.sync.generated.Jackson3Relocations
+  - org.openrewrite.java.ChangeMethodName:
+      methodPattern: tools.jackson.core.TokenStreamContext getCurrentName()
+      newMethodName: currentName
+      matchOverrides: true
+  - org.openrewrite.java.ChangeMethodName:
+      methodPattern: tools.jackson.core.TokenStreamContext getCurrentValue()
+      newMethodName: currentValue
+      matchOverrides: true
+  - org.openrewrite.java.ChangeMethodName:
+      methodPattern: tools.jackson.core.TokenStreamContext setCurrentValue(java.lang.Object)
+      newMethodName: assignCurrentValue
+      matchOverrides: true
+---
+type: specs.openrewrite.org/v1beta/recipe
 name: com.creed.sync.Boot4Config
 displayName: application.yml after the Boot recipes
 recipeList:
@@ -82,7 +110,7 @@ recipeList:
         spring:
           jackson:
             use-jackson2-defaults: true
-      filePattern: '**/src/main/resources/application.yml'
+      filePattern: '**/src/main/resources/application.{yml,yaml}'   # ruoyi-vue-pro: application.yaml
 ---
 type: specs.openrewrite.org/v1beta/recipe
 name: com.creed.sync.CommonsLang
@@ -166,6 +194,21 @@ displayName: Versions the jdk21 branch runs
 recipeList:
   - org.openrewrite.maven.ChangePropertyValue: { key: java.version, newValue: "21" }
   - org.openrewrite.maven.ChangePropertyValue: { key: spring-boot.version, newValue: 4.1.1 }
+  - org.openrewrite.maven.ChangePropertyValue: { key: spring.boot.version, newValue: 4.1.1 }   # ruoyi-vue-pro's spelling
+  # UpgradeSpringBoot_4_0 writes <version> literals for the starters it adds / renames, resolved from
+  # UpgradeDependencyVersion(org.springframework.boot:*, newVersion=4.0.x) = the NEWEST 4.0.x on the day (4.0.10 on
+  # 2026-12-09): not 4.1.1, and not deterministic. Same for tools.jackson (newVersion=3.1.x). The Boot BOM manages both:
+  # drop them. Not RemoveRedundantDependencyVersions: within the run the modules still resolve against the Boot 3.5 BOM,
+  # where spring-boot-starter-kafka / -aspectj / -webmvc / -restclient (Boot 4 only) are not managed, so it keeps them
+  # (ruoyi-vue-pro; it removes them when run alone afterwards). Only <dependencies>, never <dependencyManagement>.
+  - org.openrewrite.xml.RemoveXmlTag:
+      xPath: "/project/dependencies/dependency[groupId='org.springframework.boot']/version"
+      fileMatcher: '**/pom.xml'
+  - org.openrewrite.xml.RemoveXmlTag:
+      xPath: "/project/dependencies/dependency[groupId='tools.jackson.core']/version"
+      fileMatcher: '**/pom.xml'
+  # UpgradeJackson_2_3 turns jackson-datatype-jsr310 into a second jackson-databind (java.time is in databind now)
+  - org.openrewrite.maven.RemoveDuplicateDependencies
   - org.openrewrite.maven.ChangePropertyValue: { key: spring-cloud.version, newValue: 2025.1.3 }
   - org.openrewrite.maven.ChangePropertyValue: { key: camel.version, newValue: 4.23.0 }
 ---

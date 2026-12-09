@@ -14,6 +14,9 @@
 
     <properties>
         <maven.compiler.release>17</maven.compiler.release>
+        <!-- OpenRewrite binds a YAML step's options to the constructor by PARAMETER NAME: without -parameters
+             RelocateTypes(table) got null ("table: is required", recipe skipped, plugin exit 0 - 2026-12-09) -->
+        <maven.compiler.parameters>true</maven.compiler.parameters>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <!-- what rewrite-maven-plugin 6.46.1 + the pinned recipe jars resolve to at run time -->
         <rewrite.version>8.90.2</rewrite.version>
@@ -74,6 +77,13 @@
             <groupId>commons-lang</groupId>
             <artifactId>commons-lang</artifactId>
             <version>2.6</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- JavaTimeModuleChainToSimpleModuleTest parses Jackson 2 code (the version Boot 3.5 manages line) -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.datatype</groupId>
+            <artifactId>jackson-datatype-jsr310</artifactId>
+            <version>2.21.8</version>
             <scope>test</scope>
         </dependency>
         <!-- the PowerMock tests parse PowerMock 2 / JUnit 4 code (types only; Mockito stays 5 - nearest wins) -->
