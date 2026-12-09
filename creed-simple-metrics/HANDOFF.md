@@ -20,6 +20,14 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Current state
 
+- 2026-12-09: **Route tests on `CamelTestSupport` (camel-test-junit5) over the REAL XML routes** (asked for). Test-scope
+  deps `camel-test-junit5` + `camel-xml-io-dsl`; `testsupport/CamelXmlRoutes` cuts `<route id>`s out of
+  `camel-context.xml` / `camel/tutorial/*.xml` and loads them into the test context. `FulfillmentRouteTest` (4,
+  `direct:fetch-*-bulk` + notification mocked and skipped), `FetchBulkRouteTest` (4, `RemoteClusterProcessor` on a
+  `MockRestServiceServer` RestClient), `TutorialBasicAndDispatchRouteTest` (7), `TutorialSplitAndFulfilRouteTest` (7).
+  Mutation-checked (pass line, filter rule, `<filter>` bound). Module 311 tests: 3 failures in
+  `SslBundleConfigurationTest` (no PKI) and `LoadBalancerRoutePlannerTest` (NPE in hc5's `DefaultRoutePlanner`, null
+  context) - both fail on clean HEAD too, JDK 21 container.
 - 2026-12-09: **Brave actually runs now; `creed-common-metrics` removed** (asked for: `asyncRequestBody` logged no
   traceId). Root cause: Boot 4 keeps `BraveAutoConfiguration` in `spring-boot-micrometer-tracing-brave`, which was
   missing - with only the bridge the tracer was noop, `TracingConfig` / `MyMDCScopeDecorator` did nothing and the MDC

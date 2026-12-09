@@ -208,6 +208,19 @@
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- CamelTestSupport route tests (*RouteTest). Version from camel-spring-boot-dependencies. -->
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-test-junit5</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Lets those tests load the REAL <route> elements out of camel-context.xml / camel/tutorial/*.xml
+             (CamelXmlRoutes) instead of a Java-DSL copy that could drift from what runs. -->
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-xml-io-dsl</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- No creed-common-metrics (removed 2026-12-09): it brought micrometer-tracing-bridge-otel +
              opentelemetry-spring-boot-starter next to Brave (two bridges, one Tracer slot). The one class used here,
              ConnectionPoolMetrics, now lives in com.creed.simple.lb. -->

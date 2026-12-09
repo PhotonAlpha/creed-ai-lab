@@ -22,6 +22,21 @@ inline `<threadPool>` beans cycle with camel-spring-boot's health-check registry
 gotcha writeup (including the three schema/attribute-name traps under Camel 4's unified route model):
 `README.md`'s `<camelContext>` section.
 
+## Route tests: `CamelTestSupport` over the real XML routes (2026-12-09)
+
+`camel-test-junit5` (runs on Boot's Jupiter 6) + `camel-xml-io-dsl`, test scope. Never re-type a route in Java DSL for a
+test - it drifts. `testsupport/CamelXmlRoutes.load(context, "<classpath xml>", "<route id>"...)` from
+`createRouteBuilders()`: cuts the `<route>`s out of `<camelContext>` / `<routeContext>` and re-wraps them in `<routes>`
+(xml-io's parser accepts the `camel/schema/spring` namespace). Every `ref` (processor, strategy, `executorService`) must
+be bound in `bindToRegistry`; hand-made executors are yours to shut down (`@AfterEach`). Mock the `direct:` edges in
+`configureContext(...)`: `withMockEndpointsAndSkip` for what leaves the unit (HTTP fetches, taps) - the skipped mock
+stands in for the WHOLE route behind it, so its `whenAnyExchangeReceived` must set the headers that route would
+(`source`, `branchStatus`, `branchError`); `withMockEndpoints` to record and still run. Patterns are wildcard or regex
+(`direct:(fetch-.*-bulk|fulfillment-notification)`), both kinds can be set at once. Camel 4.23 builds a `mock://`
+shadow for EVERY producer (`AutoMockInterceptProducer`), so `mock://bean:...` showing up in the log is normal - only
+pattern matches receive. `RemoteClusterProcessor` takes a `RestClient.builder()` bound to `MockRestServiceServer`.
+Examples: `FulfillmentRouteTest`, `FetchBulkRouteTest`, `Tutorial*RouteTest`.
+
 ## Two downstream-call patterns coexist
 
 - **camel-http + `LoadBalancerRoutePlanner`** (`fetch-catalog`/`fetch-order`/`fetch-payment`): routes
