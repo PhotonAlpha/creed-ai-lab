@@ -55,6 +55,11 @@ reaches a `<to>` inside a multicast; `interceptSendToEndpoint(..).skipSendToOrig
 keeps it async. **`weaveByToString` matches enclosing EIPs too** - `.*fooProcessor.*` hits the `<choice>` whose
 `toString()` lists it, weaving twice (and moving `weaveAddLast`); match the node itself (`process\[ref:foo\]`). The
 `AdviceWithTasks` INFO lines show every match - read them when a mock counts double.
+`originalRequest(exchange)` is `null` in these tests (no `servlet:` consumer, policy not registered): seed it with
+`testsupport/OriginalRequests.seed(exchange, json[, headers])` in the send processor - the real policy on a scratch
+servlet-looking exchange + `carryOver`, so it reaches multicast / wireTap copies on any thread. Not Mockito
+`mockStatic(OriginalRequestRoutePolicyFactory.class)`: static stubs are thread-local (pool threads get the real `null`)
+and stub every static of the class, `carryOver` included.
 
 ## Two downstream-call patterns coexist
 

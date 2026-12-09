@@ -1,6 +1,7 @@
 package com.creed.simple.route;
 
 import com.creed.simple.testsupport.CamelXmlRoutes;
+import com.creed.simple.testsupport.OriginalRequests;
 import org.apache.camel.Exchange;
 import org.apache.camel.Processor;
 import org.apache.camel.RoutesBuilder;
@@ -18,6 +19,8 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import static com.creed.simple.config.OriginalRequestRoutePolicyFactory.originalMessage;
+import static com.creed.simple.config.OriginalRequestRoutePolicyFactory.originalRequest;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -159,6 +162,35 @@ class FulfillmentRouteTest extends CamelTestSupport {
         // parallel branches: aggregation order is completion order
         assertThat((List<Object>) body.get("errors"))
                 .containsExactlyInAnyOrder(error("catalog", 404), error("order", 503));
+    }
+
+    /**
+     * Without {@link OriginalRequests#seed} every {@code originalRequest(exchange)} in the pipeline is {@code null}:
+     * the policy only stores it for a {@code servlet:} JSON request. Seeded, it reaches the parallel fetch branches
+     * ({@code aggregatePoolA}), the enrichment routers and the wireTap copy ({@code notificationPoolB}).
+     */
+    @Test
+    void theOriginalRequestIsSeenOnEveryThreadOfThePipeline() throws Exception {
+        String json = "{\"failCatalog\":false,\"traceNote\":\"from-test\"}";
+        MockEndpoint catalog = branch("catalog", ok("catalog", CATALOG));
+        MockEndpoint order = branch("order", ok("order", ORDERS));
+        MockEndpoint notification = mock("direct:fulfillment-notification");
+        notification.expectedMessageCount(1);
+
+        Exchange result = template.send("direct:fulfillment", e -> {
+            OriginalRequests.seed(e, json, Map.of("X-Request-Id", "r-42"));
+            // what the json binding would have made of that body
+            e.getMessage().setBody(Map.of("failCatalog", false, "traceNote", "from-test"));
+        });
+
+        MockEndpoint.assertIsSatisfied(context);
+        assertThat(result.getException()).isNull();
+        assertThat(originalRequest(result)).isEqualTo(json);
+        for (MockEndpoint seen : List.of(catalog, order, mock("direct:enrich-shipping"), mock("direct:enrich-risk"), notification)) {
+            Exchange copy = seen.getExchanges().getFirst();
+            assertThat(originalRequest(copy)).as(seen.getEndpointUri()).isEqualTo(json);
+            assertThat(originalMessage(copy).getHeader("x-request-id")).isEqualTo("r-42");
+        }
     }
 
     private MockEndpoint mock(String directUri) {
