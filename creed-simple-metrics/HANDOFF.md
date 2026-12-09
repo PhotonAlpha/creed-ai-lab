@@ -28,6 +28,9 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   Mutation-checked (pass line, filter rule, `<filter>` bound). Module 311 tests: 3 failures in
   `SslBundleConfigurationTest` (no PKI) and `LoadBalancerRoutePlannerTest` (NPE in hc5's `DefaultRoutePlanner`, null
   context) - both fail on clean HEAD too, JDK 21 container.
+- 2026-12-09: **Processor tests on Java-DSL `RouteBuilder`s** (asked for): `FulfillmentProcessorsRouteTest` (8),
+  `CheckoutProcessorRouteTest` (5, all five bean methods incl. 4xx/5xx/transport failure), `TutorialProcessorsRouteTest`
+  (12). Each processor in its own route, output read from a mocked-and-skipped `direct:next-*`. Mutation-checked.
 - 2026-12-09: **Brave actually runs now; `creed-common-metrics` removed** (asked for: `asyncRequestBody` logged no
   traceId). Root cause: Boot 4 keeps `BraveAutoConfiguration` in `spring-boot-micrometer-tracing-brave`, which was
   missing - with only the bridge the tracer was noop, `TracingConfig` / `MyMDCScopeDecorator` did nothing and the MDC

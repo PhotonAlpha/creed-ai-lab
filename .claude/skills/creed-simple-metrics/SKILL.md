@@ -36,6 +36,10 @@ stands in for the WHOLE route behind it, so its `whenAnyExchangeReceived` must s
 shadow for EVERY producer (`AutoMockInterceptProducer`), so `mock://bean:...` showing up in the log is normal - only
 pattern matches receive. `RemoteClusterProcessor` takes a `RestClient.builder()` bound to `MockRestServiceServer`.
 Examples: `FulfillmentRouteTest`, `FetchBulkRouteTest`, `Tutorial*RouteTest`.
+Single processors (not a production route): a Java-DSL `createRouteBuilder()` per test class,
+`direct:<processor> -> process(..) -> direct:next-*`, with `direct:next-*` mocked and skipped - the mock is where the test
+reads the output (`*ProcessorsRouteTest`, `CheckoutProcessorRouteTest`: hops are `direct:hop-*` mocks that reply a JSON
+String or throw `HttpOperationFailedException`, which `doCatch` sees like a real camel-http failure).
 
 ## Two downstream-call patterns coexist
 
