@@ -213,4 +213,22 @@
              ConnectionPoolMetrics, now lives in com.creed.simple.lb. -->
     </dependencies>
 
+    <build>
+        <plugins>
+            <!-- Without the repackage goal (the parent is not spring-boot-starter-parent) `package` makes a plain jar
+                 with no launcher: `java -jar` says "no main manifest attribute". Jar, not war: nothing here needs a war
+                 (no provided deps, no src/main/webapp / JSP, no external Tomcat - mod_cluster hooks the embedded one). -->
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
 </project>

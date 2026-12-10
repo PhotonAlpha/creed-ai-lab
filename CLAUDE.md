@@ -34,7 +34,8 @@ mvn -pl <module> spring-boot:run -Dspring-boot.run.profiles=primary \
   -Dspring-boot.run.workingDirectory="$PWD"        # run from the REPO ROOT
 ```
 
-- **`spring-boot:run`, not `package`** — plain `package` produces no executable jar here.
+- **`spring-boot:run`, not `package`** — plain `package` produces no executable jar here. Exceptions that bind
+  `repackage`: veracode, migration-risk (jar) and creed-simple-metrics (`java -jar target/*.jar` from the repo root).
 - **`-Dspring-boot.run.workingDirectory="$PWD"` is mandatory** for modules whose SSL bundle uses
   `file:${creed.rootPath}`; the plugin otherwise runs in the module dir and the keystore path
   resolves to nothing. Config-server and gateway `cloud` ship certs on the classpath and don't need it.
