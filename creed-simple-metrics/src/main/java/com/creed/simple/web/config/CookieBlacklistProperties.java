@@ -38,6 +38,6 @@ public record CookieBlacklistProperties(
 
     public CookieBlacklist toBlacklist() {
         return new CookieBlacklist(enabled, names, ignoreCase, expireInBrowser, expirePaths, expireDomains,
-                maxExpiriesPerResponse, maxResponseHeaders, reservedHeaders);
+                new CookieBlacklist.Limits(maxExpiriesPerResponse, maxResponseHeaders, reservedHeaders));
     }
 }

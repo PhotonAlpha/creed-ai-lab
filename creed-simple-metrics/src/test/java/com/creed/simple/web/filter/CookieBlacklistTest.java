@@ -100,7 +100,8 @@ class CookieBlacklistTest {
 
     @Test
     void theBudgetIsWhatTheResponseLeavesFreeCappedPerResponse() {
-        CookieBlacklist b = new CookieBlacklist(true, List.of("a"), true, true, List.of("/"), List.of(), 10, 30, 5);
+        CookieBlacklist b = new CookieBlacklist(true, List.of("a"), true, true, List.of("/"), List.of(),
+                new CookieBlacklist.Limits(10, 30, 5));
         assertThat(b.expiryBudget(0)).as("capped").isEqualTo(10);
         assertThat(b.expiryBudget(22)).as("30 - 5 reserved - 22").isEqualTo(3);
         assertThat(b.expiryBudget(25)).isZero();

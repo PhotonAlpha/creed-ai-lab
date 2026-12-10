@@ -42,15 +42,39 @@ public final class CookieBlacklist {
     private static final CookieBlacklist DISABLED =
             new CookieBlacklist(false, List.of(), true, false, List.of(), List.of(), DEFAULT_MAX_EXPIRIES);
 
+    /**
+     * The three numbers of the expiry budget, kept together (they only mean something side by side, and nine
+     * constructor parameters were a Sonar S107).
+     *
+     * @param maxExpiriesPerResponse at most this many expiry {@code Set-Cookie} headers per response (at least 1)
+     * @param maxResponseHeaders     the most headers a response may carry in all (the proxy's limit; at least 1)
+     * @param reservedHeaders        headers the container adds only when the response commits, so not countable before
+     */
+    public record Limits(int maxExpiriesPerResponse, int maxResponseHeaders, int reservedHeaders) {
+
+        public static final Limits DEFAULT =
+                new Limits(DEFAULT_MAX_EXPIRIES, DEFAULT_MAX_RESPONSE_HEADERS, DEFAULT_RESERVED_HEADERS);
+
+        public Limits {
+            maxExpiriesPerResponse = Math.max(1, maxExpiriesPerResponse);
+            maxResponseHeaders = Math.max(1, maxResponseHeaders);
+            reservedHeaders = Math.max(0, reservedHeaders);
+        }
+
+        /** How many expiry headers still fit into a response that already has {@code headersSoFar} headers (may be 0). */
+        public int expiryBudget(int headersSoFar) {
+            // long: the subtraction cannot overflow; clamp(long, int, int) returns int. min 0 <= max (at least 1).
+            return Math.clamp((long) maxResponseHeaders - reservedHeaders - headersSoFar, 0, maxExpiriesPerResponse);
+        }
+    }
+
     private final boolean enabled;
     private final NamePatterns names;
     private final boolean ignoreCase;
     private final boolean expireInBrowser;
     private final List<String> expirePaths;
     private final List<String> expireDomains;
-    private final int maxExpiriesPerResponse;
-    private final int maxResponseHeaders;
-    private final int reservedHeaders;
+    private final Limits limits;
 
     /**
      * @param enabled                off: nothing is blocked
@@ -65,27 +89,23 @@ public final class CookieBlacklist {
      */
     public CookieBlacklist(boolean enabled, Collection<String> names, boolean ignoreCase, boolean expireInBrowser,
                            Collection<String> expirePaths, Collection<String> expireDomains, int maxExpiriesPerResponse) {
-        this(enabled, names, ignoreCase, expireInBrowser, expirePaths, expireDomains, maxExpiriesPerResponse,
-                DEFAULT_MAX_RESPONSE_HEADERS, DEFAULT_RESERVED_HEADERS);
+        this(enabled, names, ignoreCase, expireInBrowser, expirePaths, expireDomains,
+                new Limits(maxExpiriesPerResponse, DEFAULT_MAX_RESPONSE_HEADERS, DEFAULT_RESERVED_HEADERS));
     }
 
     /**
-     * @param maxResponseHeaders the most headers a response may carry in all (the proxy's limit)
-     * @param reservedHeaders    headers the container adds only when the response commits, so not countable before
+     * @param limits the expiry budget's numbers
      * @see #CookieBlacklist(boolean, Collection, boolean, boolean, Collection, Collection, int)
      */
     public CookieBlacklist(boolean enabled, Collection<String> names, boolean ignoreCase, boolean expireInBrowser,
-                           Collection<String> expirePaths, Collection<String> expireDomains, int maxExpiriesPerResponse,
-                           int maxResponseHeaders, int reservedHeaders) {
+                           Collection<String> expirePaths, Collection<String> expireDomains, Limits limits) {
         this.enabled = enabled;
         this.names = NamePatterns.of(names, ignoreCase);
         this.ignoreCase = ignoreCase;
         this.expireInBrowser = enabled && expireInBrowser;
         this.expirePaths = NamePatterns.clean(expirePaths);
         this.expireDomains = NamePatterns.clean(expireDomains);
-        this.maxExpiriesPerResponse = Math.max(1, maxExpiriesPerResponse);
-        this.maxResponseHeaders = Math.max(1, maxResponseHeaders);
-        this.reservedHeaders = Math.max(0, reservedHeaders);
+        this.limits = limits == null ? Limits.DEFAULT : limits;
     }
 
     public static CookieBlacklist disabled() {
@@ -116,21 +136,25 @@ public final class CookieBlacklist {
         return expireDomains;
     }
 
+    public Limits limits() {
+        return limits;
+    }
+
     public int maxExpiriesPerResponse() {
-        return maxExpiriesPerResponse;
+        return limits.maxExpiriesPerResponse();
     }
 
     public int maxResponseHeaders() {
-        return maxResponseHeaders;
+        return limits.maxResponseHeaders();
     }
 
     public int reservedHeaders() {
-        return reservedHeaders;
+        return limits.reservedHeaders();
     }
 
-    /** How many expiry headers still fit into a response that already has {@code headersSoFar} headers (may be 0). */
+    /** {@link Limits#expiryBudget}. */
     public int expiryBudget(int headersSoFar) {
-        return Math.max(0, Math.min(maxExpiriesPerResponse, maxResponseHeaders - reservedHeaders - headersSoFar));
+        return limits.expiryBudget(headersSoFar);
     }
 
     /** Is a cookie with this name kept out? Never when disabled, never for {@link #SESSION_COOKIE}. */
@@ -148,8 +172,12 @@ public final class CookieBlacklist {
         if (!enabled) {
             return "CookieBlacklist[disabled]";
         }
-        return "CookieBlacklist" + names + (ignoreCase ? " ignore-case" : " case-sensitive")
-                + (expireInBrowser ? " expire" + expirePaths + expireDomains + " max " + maxExpiriesPerResponse
-                + "/response within " + maxResponseHeaders + " headers (" + reservedHeaders + " reserved)" : "");
+        String base = "CookieBlacklist" + names + (ignoreCase ? " ignore-case" : " case-sensitive");
+        if (!expireInBrowser) {
+            return base;
+        }
+        return base + " expire" + expirePaths + expireDomains + " max " + limits.maxExpiriesPerResponse()
+                + "/response within " + limits.maxResponseHeaders() + " headers (" + limits.reservedHeaders()
+                + " reserved)";
     }
 }
