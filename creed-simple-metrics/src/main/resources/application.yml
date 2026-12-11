@@ -440,10 +440,14 @@ creed:
         audience: ${CREED_JWT_ACCESS_AUDIENCE:creed-partner}
         ttl: ${CREED_JWT_ACCESS_TTL:5m}       # longest life; a caller may shorten exp, not extend it
         required-claims: sub, scope
+        # JwtRefresher: exp - 60s <= now <= exp + leeway -> still valid, and a fresh token is issued (sliding expiry).
+        # Past exp + leeway -> "Jwt expired". Must be < ttl.
+        refresh-window: ${CREED_JWT_ACCESS_REFRESH_WINDOW:60s}
       service:
         audience: ${CREED_JWT_SERVICE_AUDIENCE:creed-services}
         ttl: ${CREED_JWT_SERVICE_TTL:60s}
         required-claims: sub                  # sub = the calling service
+        refresh-window: 0s                    # never: the caller mints a new one per call (and ttl is only 60s)
   rootPath: ".support/scripts/pki" # relative to the repo root — the process working dir must be the repo root (-Dspring-boot.run.workingDirectory="$PWD" / IDE working dir)
 
 

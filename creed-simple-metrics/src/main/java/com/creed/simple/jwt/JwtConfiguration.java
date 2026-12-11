@@ -39,7 +39,8 @@ import java.util.List;
  *       ({@link JwtTimestampValidator} lets a token without them pass unless told otherwise - one without {@code exp}
  *       never expires), {@code iss}, {@code typ} one of {@link TokenType}'s. It does not say which type or for whom:
  *       {@link JwtVerifier} adds that.</li>
- *   <li>{@link AccessTokenIssuer}, {@link ServiceTokenIssuer}, {@link JwtVerifier}.</li>
+ *   <li>{@link AccessTokenIssuer}, {@link ServiceTokenIssuer}, {@link JwtVerifier}, {@link JwtRefresher} (verify +
+ *       a fresh token inside the type's refresh window).</li>
  * </ul>
  * No spring-security-web here: the decoder is a bean to call, not a filter chain. A resource-server starter would pick
  * up this {@link JwtDecoder} - and then accept service tokens too; give it {@code jwtVerifier}'s ACCESS check then.
@@ -70,7 +71,12 @@ public class JwtConfiguration {
 
     @Bean
     JwtVerifier jwtVerifier(JwtDecoder jwtDecoder, JwtProperties properties) {
-        return new JwtVerifier(jwtDecoder, properties);
+        return new JwtVerifier(jwtDecoder, properties, Clock.systemUTC());
+    }
+
+    @Bean
+    JwtRefresher jwtRefresher(JwtVerifier jwtVerifier, List<JwtIssuer> issuers) {
+        return new JwtRefresher(jwtVerifier, issuers);
     }
 
     static JwtDecoder jwtDecoder(RSAPublicKey publicKey, JwtProperties properties, Clock clock) {

@@ -497,9 +497,17 @@ each under `creed.jwt.types.<type>` - all must be configured (`JwtProperties` fa
 - `JwtDecoder` bean = checks common to all types: RS256 only, `exp`/`nbf` **required** (`setAllowEmpty*Claim(false)`: by
   default a token without exp passes and never expires) ± leeway, iss, `typ` one of ours (`JwtTypeValidator`;
   `validateType(false)` because Nimbus' own check refuses `at+jwt`). It does NOT tell access from service tokens.
-- `JwtVerifier.verify(expectedType, token)` = decoder + the type's validator (its `typ`, aud ∩ its audiences, its
-  required claims). Authorization code calls this; a resource-server starter would pick up the bare `JwtDecoder` and
+- `JwtVerifier.verify(expectedType, token)` = `decoder.decode(token)` + plain checks on the `Jwt` (no
+  `OAuth2TokenValidator`, asked for): its `typ`, aud ∩ its audiences, its required claims -> one `BadJwtException`
+  listing every problem. Authorization code calls this; a resource-server starter would pick up the bare `JwtDecoder` and
   accept service tokens too.
+- `JwtVerifier.isAboutToExpire(type, jwt)` = `exp - refresh-window <= now < exp`; `isExpiredWithinLeeway(jwt)` =
+  `exp <= now <= exp + leeway` (expired "on or after" exp, RFC 7519); `refreshDue` = either, refresh window > 0 only.
+- `JwtRefresher.verify(type, token)` = verify + sliding expiry: `exp - refresh-window <= now <= exp + leeway` -> valid
+  **and** a fresh token (`Result.refreshedToken()`; new iat / nbf / exp / jti, every other claim carried over, issued by
+  the type's `JwtIssuer`); past `exp + leeway` -> the decoder's "Jwt expired". `creed.jwt.types.<type>.refresh-window`:
+  access 60s, service 0 = never (ttl 60s, caller mints per call); must be < ttl. No absolute session cap, the old token
+  is not revoked.
 Check claims by name, not `getIssuer()` (converts to `URL`). `JwtConfigurationTest`: generated key, no PKI.
 
 ## Spring Boot 4 note

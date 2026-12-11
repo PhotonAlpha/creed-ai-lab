@@ -39,9 +39,9 @@ class JwtConfigurationTest {
     private static final String ISSUER = "https://localhost:8096/simple";
     private static final JwtProperties PROPS = new JwtProperties(ISSUER, Duration.ofSeconds(60), Map.of(
             TokenType.ACCESS, new JwtProperties.TypeSettings(List.of("creed-partner"), Duration.ofMinutes(5),
-                    Set.of("sub", "scope")),
+                    Set.of("sub", "scope"), Duration.ofSeconds(60)),
             TokenType.SERVICE, new JwtProperties.TypeSettings(List.of("creed-services"), Duration.ofSeconds(60),
-                    Set.of("sub"))));
+                    Set.of("sub"), null)));
     private static final Instant NOW = Instant.parse("2026-12-12T10:00:00Z");
 
     private static JWKSource<SecurityContext> jwkSource;
@@ -71,7 +71,7 @@ class JwtConfigurationTest {
     }
 
     private static JwtVerifier verifierAt(Instant instant) {
-        return new JwtVerifier(decoderAt(instant), PROPS);
+        return new JwtVerifier(decoderAt(instant), PROPS, at(instant));
     }
 
     private static String access() {
@@ -230,19 +230,20 @@ class JwtConfigurationTest {
     @Test
     void aTokenOfTheOtherTypeIsRefused() {
         assertThatThrownBy(() -> verifierAt(NOW).verify(TokenType.ACCESS, service()))
-                .isInstanceOf(JwtValidationException.class).hasMessageContaining("ACCESS");
+                .isInstanceOf(BadJwtException.class).hasMessageContaining("not a valid ACCESS token")
+                .hasMessageContaining("typ is service+jwt").hasMessageContaining("claim 'scope' is missing");
         assertThatThrownBy(() -> verifierAt(NOW).verify(TokenType.SERVICE, access()))
-                .isInstanceOf(JwtValidationException.class).hasMessageContaining("SERVICE");
+                .isInstanceOf(BadJwtException.class).hasMessageContaining("not a valid SERVICE token");
     }
 
     @Test
     void verifierRefusesWrongAudienceOrMissingRequiredClaim() {
         JwtVerifier v = verifierAt(NOW);
         assertThatThrownBy(() -> v.verify(TokenType.SERVICE, raw("service+jwt", validService().audience(List.of("x")))))
-                .isInstanceOf(JwtValidationException.class).hasMessageContaining("aud");
+                .isInstanceOf(BadJwtException.class).hasMessageContaining("aud [x]");
         assertThatThrownBy(() -> v.verify(TokenType.SERVICE,
                 raw("service+jwt", validService().claims(c -> c.remove(JwtClaimNames.SUB)))))
-                .isInstanceOf(JwtValidationException.class).hasMessageContaining("sub");
+                .isInstanceOf(BadJwtException.class).hasMessageContaining("claim 'sub' is missing");
     }
 
     @Test
@@ -250,6 +251,103 @@ class JwtConfigurationTest {
         String token = service();
         assertThatThrownBy(() -> verifierAt(NOW.plusSeconds(121)).verify(TokenType.SERVICE, token))
                 .isInstanceOf(JwtValidationException.class).hasMessageContaining("expired");
+    }
+
+    // ---- JwtRefresher: exp - 60s .. exp + 60s refreshes, past exp + 60s throws ----
+
+    private static JwtRefresher refresherAt(Instant instant) {
+        return new JwtRefresher(verifierAt(instant), List.of(
+                new AccessTokenIssuer(encoder, PROPS, at(instant)), new ServiceTokenIssuer(encoder, PROPS, at(instant))));
+    }
+
+    /** Access token issued at NOW: exp = NOW + 5m. */
+    private static final Instant EXP = NOW.plus(Duration.ofMinutes(5));
+
+    private static String accessWithExtras() {
+        return accessIssuer().issue("alice", List.of("order.read"), Map.of("client_id", "portal")).getTokenValue();
+    }
+
+    @Test
+    void moreThanAMinuteBeforeExpNothingIsRefreshed() {
+        JwtRefresher.Result r = refresherAt(EXP.minusSeconds(61)).verify(TokenType.ACCESS, accessWithExtras());
+        assertThat(r.jwt().getSubject()).isEqualTo("alice");
+        assertThat(r.refreshedToken()).isEmpty();
+    }
+
+    @Test
+    void withinAMinuteBeforeExpItIsRefreshed() {
+        Instant now = EXP.minusSeconds(59);
+        JwtRefresher.Result r = refresherAt(now).verify(TokenType.ACCESS, accessWithExtras());
+        Jwt fresh = r.refreshedToken().orElseThrow();
+        assertThat(fresh.getIssuedAt()).isEqualTo(now);
+        assertThat(fresh.getNotBefore()).isEqualTo(now);
+        assertThat(fresh.getExpiresAt()).isEqualTo(now.plus(Duration.ofMinutes(5)));
+        assertThat(fresh.getId()).isNotEqualTo(r.jwt().getId());
+        assertThat(fresh.getHeaders()).containsEntry("typ", "at+jwt");
+        assertThat(fresh.getSubject()).isEqualTo("alice");
+        assertThat(fresh.getClaimAsString("scope")).isEqualTo("order.read");
+        assertThat(fresh.getClaimAsString("client_id")).as("other claims carried over").isEqualTo("portal");
+        assertThat(fresh.getAudience()).containsExactly("creed-partner");
+        // the fresh one verifies as an access token, and is not due itself
+        assertThat(refresherAt(now).verify(TokenType.ACCESS, fresh.getTokenValue()).refreshedToken()).isEmpty();
+    }
+
+    @Test
+    void exactlyAtExpAndExpiredLessThanAMinuteAgoItIsValidAndRefreshed() {
+        String token = accessWithExtras();
+        assertThat(refresherAt(EXP).verify(TokenType.ACCESS, token).refreshedToken()).isPresent();
+        assertThat(refresherAt(EXP.plusSeconds(59)).verify(TokenType.ACCESS, token).refreshedToken()).isPresent();
+    }
+
+    @Test
+    void expiredMoreThanAMinuteAgoThrows() {
+        String token = accessWithExtras();
+        assertThatThrownBy(() -> refresherAt(EXP.plusSeconds(61)).verify(TokenType.ACCESS, token))
+                .isInstanceOf(JwtValidationException.class).hasMessageContaining("expired");
+    }
+
+    @Test
+    void serviceTokensAreNeverRefreshed() {
+        String token = service(); // exp = NOW + 60s, no refresh window
+        assertThat(refresherAt(NOW.plusSeconds(30)).verify(TokenType.SERVICE, token).refreshedToken()).isEmpty();
+        assertThat(refresherAt(NOW.plusSeconds(90)).verify(TokenType.SERVICE, token).refreshedToken())
+                .as("expired, within the leeway").isEmpty();
+    }
+
+    @Test
+    void aboutToExpireIsTheLastMinuteBeforeExp() {
+        Jwt jwt = accessIssuer().issue("alice", List.of("order.read")); // exp = EXP
+        assertThat(verifierAt(EXP.minusSeconds(61)).isAboutToExpire(TokenType.ACCESS, jwt)).isFalse();
+        assertThat(verifierAt(EXP.minusSeconds(60)).isAboutToExpire(TokenType.ACCESS, jwt)).isTrue();
+        assertThat(verifierAt(EXP.minusSeconds(1)).isAboutToExpire(TokenType.ACCESS, jwt)).isTrue();
+        assertThat(verifierAt(EXP).isAboutToExpire(TokenType.ACCESS, jwt)).as("expired, not about to").isFalse();
+    }
+
+    @Test
+    void expiredWithinLeewayIsTheFirstMinuteFromExp() {
+        Jwt jwt = accessIssuer().issue("alice", List.of("order.read"));
+        assertThat(verifierAt(EXP.minusSeconds(1)).isExpiredWithinLeeway(jwt)).isFalse();
+        assertThat(verifierAt(EXP).isExpiredWithinLeeway(jwt)).as("on exp = expired (RFC 7519)").isTrue();
+        assertThat(verifierAt(EXP.plusSeconds(60)).isExpiredWithinLeeway(jwt)).isTrue();
+        assertThat(verifierAt(EXP.plusSeconds(61)).isExpiredWithinLeeway(jwt)).isFalse();
+    }
+
+    @Test
+    void serviceTokensAreNeverAboutToExpireButCanBeExpiredWithinLeeway() {
+        Jwt jwt = serviceIssuer().issue("s"); // exp = NOW + 60s, no refresh window
+        assertThat(verifierAt(NOW.plusSeconds(30)).isAboutToExpire(TokenType.SERVICE, jwt)).isFalse();
+        assertThat(verifierAt(NOW.plusSeconds(90)).isExpiredWithinLeeway(jwt)).isTrue();
+        assertThat(verifierAt(NOW.plusSeconds(90)).refreshDue(TokenType.SERVICE, jwt)).isFalse();
+    }
+
+    @Test
+    void aRefreshWindowNotBelowTheTtlFailsAtBinding() {
+        Map<TokenType, JwtProperties.TypeSettings> types = Map.of(
+                TokenType.ACCESS, new JwtProperties.TypeSettings(List.of("a"), Duration.ofSeconds(60), Set.of(),
+                        Duration.ofSeconds(60)),
+                TokenType.SERVICE, PROPS.settings(TokenType.SERVICE));
+        assertThatThrownBy(() -> new JwtProperties(ISSUER, Duration.ZERO, types))
+                .hasMessageContaining("creed.jwt.types.access.refresh-window");
     }
 
     // ---- properties ----
@@ -261,6 +359,7 @@ class JwtConfigurationTest {
                 "creed.jwt.types.access.audience", "creed-partner",
                 "creed.jwt.types.access.ttl", "5m",
                 "creed.jwt.types.access.required-claims", "sub, scope",
+                "creed.jwt.types.access.refresh-window", "60s",
                 "creed.jwt.types.service.audience", "creed-services",
                 "creed.jwt.types.service.ttl", "60s");
         JwtProperties p = new Binder(new MapConfigurationPropertySource(source))
@@ -268,6 +367,8 @@ class JwtConfigurationTest {
         assertThat(p.leeway()).as("default").isEqualTo(Duration.ofSeconds(60));
         assertThat(p.settings(TokenType.ACCESS).requiredClaims()).containsExactlyInAnyOrder("sub", "scope");
         assertThat(p.settings(TokenType.SERVICE).ttl()).isEqualTo(Duration.ofSeconds(60));
+        assertThat(p.settings(TokenType.ACCESS).refreshWindow()).isEqualTo(Duration.ofSeconds(60));
+        assertThat(p.settings(TokenType.SERVICE).refreshes()).as("absent = never").isFalse();
     }
 
     @Test

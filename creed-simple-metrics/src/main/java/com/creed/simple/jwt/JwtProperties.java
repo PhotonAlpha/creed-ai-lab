@@ -16,7 +16,8 @@ import java.util.Set;
  *
  * @param issuer {@code iss} of every token, required on every token verified. A URL by convention:
  *               {@code Jwt#getIssuer()} converts the claim to a {@code URL} and throws on anything else.
- * @param leeway clock skew tolerated on {@code exp} and {@code nbf} when verifying
+ * @param leeway clock skew tolerated on {@code exp} and {@code nbf} when verifying: a token expired less than this long
+ *               ago still verifies (and, inside a type's refresh window, is refreshed - {@link JwtRefresher})
  * @param types  one entry per {@link TokenType}, keys {@code access} / {@code service}; every type must be configured
  *               (checked at binding: a missing one fails startup, not the first token)
  */
@@ -31,12 +32,20 @@ public record JwtProperties(
      * @param ttl            the longest a token of this type lives: {@code exp} defaults to {@code iat + ttl}, and a
      *                       caller may shorten it but not extend it
      * @param requiredClaims claims a token of this type must carry besides the standard ones (issue and verify)
+     * @param refreshWindow  a verified token whose {@code exp} is this close (or already past, within the leeway) gets a
+     *                       fresh one ({@link JwtRefresher}); 0 / absent = never refreshed. Must stay below {@code ttl},
+     *                       or every token would be refreshed the moment it is issued.
      */
-    public record TypeSettings(List<String> audience, Duration ttl, Set<String> requiredClaims) {
+    public record TypeSettings(List<String> audience, Duration ttl, Set<String> requiredClaims, Duration refreshWindow) {
 
         public TypeSettings {
             audience = audience == null ? List.of() : List.copyOf(audience);
             requiredClaims = requiredClaims == null ? Set.of() : Set.copyOf(requiredClaims);
+            refreshWindow = refreshWindow == null ? Duration.ZERO : refreshWindow;
+        }
+
+        public boolean refreshes() {
+            return refreshWindow.isPositive();
         }
     }
 
@@ -59,6 +68,9 @@ public record JwtProperties(
             }
             if (s.ttl() == null || s.ttl().isNegative() || s.ttl().isZero()) {
                 throw new IllegalArgumentException(key + ".ttl must be > 0");
+            }
+            if (s.refreshWindow().isNegative() || s.refreshWindow().compareTo(s.ttl()) >= 0) {
+                throw new IllegalArgumentException(key + ".refresh-window must be >= 0 and < ttl (" + s.ttl() + ")");
             }
             checked.put(type, s);
         }
