@@ -485,6 +485,23 @@ message is lost). Callers use `ClientTlsPolicy.resolve(BeanFactory | ObjectProvi
 three pluggable parts for a few hours; merged back because trust and host name only ever change together. Keep strict
 as the *fallback*, not as a `!sit` bean: absence must mean strict. Two policy beans fail startup - on purpose.
 
+**JWT with the server key** (`jwt/`, `creed.jwt.*`, 2026-12-12): two token types, `TokenType.ACCESS` (`typ: at+jwt`,
+aud `creed-partner`, 5m, requires `sub` + `scope`) and `SERVICE` (`typ: service+jwt`, aud `creed-services`, 60s, `sub`),
+each under `creed.jwt.types.<type>` - all must be configured (`JwtProperties` fails binding otherwise). Key =
+`SslBundleConfiguration#jwkSource` (`creed-partner-server`, RSA 2048, kid = alias). Layers:
+- `JwtEncoder` bean = plain `NimbusJwtEncoder` (signs anything; low level). Issue through `JwtIssuer` (interface, one
+  impl per type on `AbstractJwtIssuer`): `AccessTokenIssuer.issue(sub, scopes[, extra])`, `ServiceTokenIssuer.issue(
+  callingService)` - typed, so required claims are parameters. The base's final `issue(Consumer)` writes iss / aud / iat
+  / nbf / exp = iat + ttl / jti UUID, then the caller's claims, refuses another iss, exp past iat + ttl, a missing
+  required claim; header RS256 + the type's `typ`. Inject the impl, not `JwtIssuer` (two beans).
+- `JwtDecoder` bean = checks common to all types: RS256 only, `exp`/`nbf` **required** (`setAllowEmpty*Claim(false)`: by
+  default a token without exp passes and never expires) ± leeway, iss, `typ` one of ours (`JwtTypeValidator`;
+  `validateType(false)` because Nimbus' own check refuses `at+jwt`). It does NOT tell access from service tokens.
+- `JwtVerifier.verify(expectedType, token)` = decoder + the type's validator (its `typ`, aud ∩ its audiences, its
+  required claims). Authorization code calls this; a resource-server starter would pick up the bare `JwtDecoder` and
+  accept service tokens too.
+Check claims by name, not `getIssuer()` (converts to `URL`). `JwtConfigurationTest`: generated key, no PKI.
+
 ## Spring Boot 4 note
 
 Runs on Camel **4.23.0** (built against Boot 4.1.1) — the classic `<camelContext>` Spring XML DSL still works (31 routes, 11 rest-dsl, verified starting on Boot 4). Camel's BOM manages no `org.springframework.*` artifact, so Boot's BOM wins on Spring versions.

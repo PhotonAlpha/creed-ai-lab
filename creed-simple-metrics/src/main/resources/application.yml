@@ -428,6 +428,22 @@ creed:
         keep-alive: 30s
         max-idle-time: 30s
         eviction-interval: 5s
+  # JWTs signed / verified with the creed-partner-server bundle's RSA key, RS256 only (com.creed.simple.jwt):
+  # JwtIssuer.issue(type, claims) / JwtVerifier.verify(type, token). Every token: iss, aud, iat, nbf, exp, jti, header
+  # typ = the type's (at+jwt / service+jwt). Verify: that typ, exp + nbf required (± leeway), this iss, one of the
+  # type's audiences, its required-claims. Both types must be configured (startup fails otherwise).
+  jwt:
+    issuer: ${CREED_JWT_ISSUER:https://localhost:8096/simple}   # a URL: Jwt#getIssuer() converts to URL
+    leeway: ${CREED_JWT_LEEWAY:60s}
+    types:
+      access:
+        audience: ${CREED_JWT_ACCESS_AUDIENCE:creed-partner}
+        ttl: ${CREED_JWT_ACCESS_TTL:5m}       # longest life; a caller may shorten exp, not extend it
+        required-claims: sub, scope
+      service:
+        audience: ${CREED_JWT_SERVICE_AUDIENCE:creed-services}
+        ttl: ${CREED_JWT_SERVICE_TTL:60s}
+        required-claims: sub                  # sub = the calling service
   rootPath: ".support/scripts/pki" # relative to the repo root — the process working dir must be the repo root (-Dspring-boot.run.workingDirectory="$PWD" / IDE working dir)
 
 

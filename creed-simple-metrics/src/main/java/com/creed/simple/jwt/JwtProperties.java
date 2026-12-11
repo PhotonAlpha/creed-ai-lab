@@ -1,0 +1,71 @@
+package com.creed.simple.jwt;
+
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
+import org.springframework.util.StringUtils;
+
+import java.time.Duration;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * {@code creed.jwt.*} - the JWTs this service issues ({@link JwtIssuer}) and accepts ({@link JwtVerifier}), signed with
+ * the {@code creed-partner-server} key.
+ *
+ * @param issuer {@code iss} of every token, required on every token verified. A URL by convention:
+ *               {@code Jwt#getIssuer()} converts the claim to a {@code URL} and throws on anything else.
+ * @param leeway clock skew tolerated on {@code exp} and {@code nbf} when verifying
+ * @param types  one entry per {@link TokenType}, keys {@code access} / {@code service}; every type must be configured
+ *               (checked at binding: a missing one fails startup, not the first token)
+ */
+@ConfigurationProperties("creed.jwt")
+public record JwtProperties(
+        @DefaultValue("https://localhost:8096/simple") String issuer,
+        @DefaultValue("60s") Duration leeway,
+        Map<TokenType, TypeSettings> types) {
+
+    /**
+     * @param audience       {@code aud} written into this type's tokens; a verified token must name at least one
+     * @param ttl            the longest a token of this type lives: {@code exp} defaults to {@code iat + ttl}, and a
+     *                       caller may shorten it but not extend it
+     * @param requiredClaims claims a token of this type must carry besides the standard ones (issue and verify)
+     */
+    public record TypeSettings(List<String> audience, Duration ttl, Set<String> requiredClaims) {
+
+        public TypeSettings {
+            audience = audience == null ? List.of() : List.copyOf(audience);
+            requiredClaims = requiredClaims == null ? Set.of() : Set.copyOf(requiredClaims);
+        }
+    }
+
+    public JwtProperties {
+        if (!StringUtils.hasText(issuer)) {
+            throw new IllegalArgumentException("creed.jwt.issuer is required");
+        }
+        if (leeway == null || leeway.isNegative()) {
+            throw new IllegalArgumentException("creed.jwt.leeway must be >= 0");
+        }
+        Map<TokenType, TypeSettings> checked = new EnumMap<>(TokenType.class);
+        for (TokenType type : TokenType.values()) {
+            TypeSettings s = types == null ? null : types.get(type);
+            String key = "creed.jwt.types." + type.name().toLowerCase();
+            if (s == null) {
+                throw new IllegalArgumentException(key + " is not configured");
+            }
+            if (s.audience().isEmpty()) {
+                throw new IllegalArgumentException(key + ".audience is empty");
+            }
+            if (s.ttl() == null || s.ttl().isNegative() || s.ttl().isZero()) {
+                throw new IllegalArgumentException(key + ".ttl must be > 0");
+            }
+            checked.put(type, s);
+        }
+        types = Map.copyOf(checked);
+    }
+
+    public TypeSettings settings(TokenType type) {
+        return types.get(type);
+    }
+}
