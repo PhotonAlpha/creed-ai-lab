@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: simple-metrics
+  labels: { app: simple-metrics }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: simple-metrics }
+  template:
+    metadata:
+      labels: { app: simple-metrics }
+    spec:
+      serviceAccountName: simple-metrics           # rbac.yaml: discovery reads with this token
+      terminationGracePeriodSeconds: 40            # > preStop 5s + spring.lifecycle.timeout-per-shutdown-phase 20s
+      containers:
+        - name: simple-metrics
+          image: image-registry.openshift-image-registry.svc:5000/creed-lab/simple-metrics:latest
+          ports:
+            - { name: https, containerPort: 8096 }
+            - { name: management, containerPort: 8097 }
+          env:
+            # naming profiles replaces spring.profiles.active=local, which is what brought prometheus - list it
+            - { name: SPRING_PROFILES_ACTIVE, value: "ocp,prometheus" }
+            # the ConfigMap's application-ocp.yml, above the one in the jar
+            - { name: SPRING_CONFIG_ADDITIONAL_LOCATION, value: "optional:file:/etc/creed/config/" }
+            # application.yml imports optional:configserver: - off before any file is read
+            - { name: SPRING_CLOUD_CONFIG_ENABLED, value: "false" }
+          volumeMounts:
+            # directories, never subPath: a subPath mount is never updated
+            - { name: app-config, mountPath: /etc/creed/config, readOnly: true }
+            - { name: pki, mountPath: /etc/creed/pki, readOnly: true }
+            - { name: passwords, mountPath: /etc/creed/secrets, readOnly: true }
+          # actuator on the plain-HTTP management port (application-ocp.yml), not through the Route
+          startupProbe:
+            httpGet: { path: /actuator/health/liveness, port: management }
+            periodSeconds: 5
+            failureThreshold: 36                   # up to 3 minutes: Camel context + informer cache sync
+          livenessProbe:
+            httpGet: { path: /actuator/health/liveness, port: management }
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: management }
+            periodSeconds: 5
+          lifecycle:
+            preStop:
+              # keep serving while the EndpointSlice removal reaches every router and client; then SIGTERM
+              exec: { command: ["sh", "-c", "sleep 5"] }
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { memory: 1Gi }
+      volumes:
+        - name: app-config
+          configMap: { name: simple-metrics-config }          # required: creed.jwt.issuer comes from it
+        - name: pki
+          secret:
+            secretName: simple-metrics-pki
+            # file names are fixed by SslBundleConfiguration (creed.rootPath + these names)
+            items:
+              - { key: creed-gateway-partner-keystore.p12, path: creed-gateway-partner-keystore.p12 }
+              - { key: creed-gateway-partner-truststore.p12, path: creed-gateway-partner-truststore.p12 }
+              - { key: creed-gateway-partner-CLI-keystore.p12, path: creed-gateway-partner-CLI-keystore.p12 }
+              - { key: creed-gateway-partner-CLI-truststore.p12, path: creed-gateway-partner-CLI-truststore.p12 }
+        - name: passwords
+          secret: { secretName: simple-metrics-passwords }    # configtree: file name = property name

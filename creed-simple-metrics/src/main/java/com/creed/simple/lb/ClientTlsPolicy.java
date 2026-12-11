@@ -21,8 +21,9 @@ import javax.net.ssl.SSLContext;
  * policy with one {@code ClientTlsPolicy} bean.
  *
  * <p><strong>Strict is not a bean, it is the fallback</strong> of {@link #resolve}: with no bean registered the pools
- * get {@link #STRICT}. The only registered implementation is {@link SitRelaxedTlsConfiguration}'s, under
- * {@code @Profile("sit & !prod")} - so a missing profile, a typo or a test context that did not scan that class all end
+ * get {@link #STRICT}. The registered implementations are {@link SitRelaxedTlsConfiguration}'s, under
+ * {@code @Profile("sit & !prod")}, and {@link OcpServiceNameTlsConfiguration}'s under {@code @Profile("ocp")} (strict
+ * trust, a pod IP checked as its Service's name) - so a missing profile, a typo or a test context that did not scan that class all end
  * up strict, never relaxed and never failing for want of a bean. Don't add a {@code @Profile("!sit")} strict bean: two
  * mutually exclusive beans make the safe side depend on the profile expression being right too. Two policy beans
  * (neither {@code @Primary}) fail startup - on purpose, nothing should guess between trust settings.

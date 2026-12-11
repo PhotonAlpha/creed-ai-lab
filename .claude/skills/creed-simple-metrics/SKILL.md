@@ -510,6 +510,27 @@ each under `creed.jwt.types.<type>` - all must be configured (`JwtProperties` fa
   is not revoked.
 Check claims by name, not `getIssuer()` (converts to `URL`). `JwtConfigurationTest`: generated key, no PKI.
 
+## OpenShift (profile `ocp`, 2026-12-12, `docs/ocp-deployment.md`)
+
+Approach a: `spring-cloud-starter-kubernetes-client` (5.0.3, informers, inert off-cluster via
+`@ConditionalOnCloudPlatform(KUBERNETES)`) replaces the static registry - `application-ocp.yml` empties the three
+`simple.instances` lists (`[]`: a list is replaced; the composite DiscoveryClient returns the first non-empty answer).
+Service-ids = Services labelled `creed.io/discovery=true` (`"[creed.io/discovery]"` - **an unbracketed map key loses
+its `/` silently**), port named `https`. Three traps found in the code, not the docs:
+- **Pod IPs fail hostname verification on every path** (camel planner, `@LoadBalanced` RestClient - URI rewritten
+  before hc5 -, and the LB health check, which then marks every instance dead). `OcpServiceNameTlsConfiguration`
+  (`@Profile("ocp")` `ClientTlsPolicy`) + `ServiceNameHostnameVerifier`: IP -> owning Service via DiscoveryClient ->
+  check `{serviceId}.{namespace}.svc` (`creed.lb.tls-server-name`); strict trust unchanged. sit + ocp = two policies =
+  startup fails (by design).
+- **Pod labels/annotations are not in `getMetadata()`** (5.0.3 copies only `zone`; the rest is
+  `KubernetesServiceInstance.podMetadata()`): the sticky supplier falls back to them; key `creed.lb.sticky.metadata-key`
+  = `statefulset.kubernetes.io/pod-name` on ocp - payment must be a StatefulSet, stickyId = pod name.
+- Config: jar `application-ocp.yml` + ConfigMap file `/etc/creed/config/application-ocp.yml`
+  (`SPRING_CONFIG_ADDITIONAL_LOCATION`, key by key) + Secret configtree `/etc/creed/secrets` + `.p12` at
+  `/etc/creed/pki`; `creed.jwt.issuer: ${CREED_JWT_ISSUER}` (no default = required). Actuator on 8097 plain HTTP, Route
+  passthrough, logback `ocp` = console only. `OcpProfileConfigurationTest` reads the manifests' ConfigMap.
+Manifests: `openshift-learning/manifests/simple-metrics/`.
+
 ## Spring Boot 4 note
 
 Runs on Camel **4.23.0** (built against Boot 4.1.1) — the classic `<camelContext>` Spring XML DSL still works (31 routes, 11 rest-dsl, verified starting on Boot 4). Camel's BOM manages no `org.springframework.*` artifact, so Boot's BOM wins on Spring versions.

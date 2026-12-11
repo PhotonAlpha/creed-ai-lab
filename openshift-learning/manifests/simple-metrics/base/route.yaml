@@ -1,0 +1,13 @@
+# passthrough: the router forwards the TLS stream untouched, the pod's own certificate (creed-partner-server) answers.
+# edge would end TLS at the router and send plain HTTP to an HTTPS port; reencrypt needs the Creed CA as
+# destinationCACertificate. Only the https port is routed - actuator stays inside.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: simple-metrics
+spec:
+  to: { kind: Service, name: simple-metrics }
+  port: { targetPort: https }
+  tls:
+    termination: passthrough
+    insecureEdgeTerminationPolicy: None

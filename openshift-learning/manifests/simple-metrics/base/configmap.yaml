@@ -1,0 +1,19 @@
+# Per-environment values. Mounted as /etc/creed/config/application-ocp.yml and loaded through
+# SPRING_CONFIG_ADDITIONAL_LOCATION: it overrides the application-ocp.yml packaged in the jar KEY BY KEY - write only
+# what differs. Lists are replaced whole, maps merged. No passwords (Secret simple-metrics-passwords).
+# Read once at startup: oc rollout restart deploy/simple-metrics after a change.
+# OcpProfileConfigurationTest reads this file and checks what the application ends up with.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: simple-metrics-config
+data:
+  application-ocp.yml: |
+    creed:
+      jwt:
+        # the Route's host (route.yaml): every replica and every caller must see the same iss
+        issuer: https://simple-metrics-creed-lab.apps-crc.testing/simple
+    management:
+      tracing:
+        sampling:
+          probability: 0.1

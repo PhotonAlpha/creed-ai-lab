@@ -37,6 +37,15 @@
             <artifactId>spring-cloud-starter-config</artifactId>
         </dependency>
 
+        <!-- OpenShift / Kubernetes service discovery (profile `ocp`, docs/ocp-deployment.md): a DiscoveryClient over the
+             namespace's Services + EndpointSlices (informer caches, so the route planner's getServices() per request
+             stays in memory) - the same LB / health-check / sticky chain as the static SimpleDiscoveryClient list.
+             Inert off-cluster: its auto-configuration needs CloudPlatform.KUBERNETES (KUBERNETES_SERVICE_HOST). -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-kubernetes-client</artifactId>
+        </dependency>
+
         <!-- ===== HTTP request/response audit (Zalando Logbook) =====
              Replaces the hand-written audit block logging:
              - the starter auto-registers a servlet LogbookFilter (inbound /camel/* audit,

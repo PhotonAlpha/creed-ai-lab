@@ -65,6 +65,10 @@ class PaymentStickyLoadBalancerConfigurationTest {
         org.mockito.Mockito.when(base.get(org.mockito.ArgumentMatchers.any(Request.class)))
                 .thenReturn(Flux.just(alive));
 
+        // creed.lb.sticky.metadata-key unset: the default key, stickyId
+        org.mockito.Mockito.when(context.getEnvironment())
+                .thenReturn(new org.springframework.core.env.StandardEnvironment());
+
         try (MockedStatic<PartnerLoadBalancerConfiguration> mocked =
                      mockStatic(PartnerLoadBalancerConfiguration.class)) {
             mocked.when(() -> PartnerLoadBalancerConfiguration.healthCheckedSupplier(context)).thenReturn(base);

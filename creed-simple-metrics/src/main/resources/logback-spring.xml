@@ -40,105 +40,124 @@
         </encoder>
     </appender>
 
-    <!-- ============ 文件:业务日志 ============ -->
-    <appender name="BUSINESS" class="ch.qos.logback.core.rolling.RollingFileAppender">
-        <file>${BUSINESS_FILE}.log</file>
-        <encoder>
-            <pattern>${log-pattern}</pattern>
-            <charset>UTF-8</charset>
-        </encoder>
-        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
-            <fileNamePattern>${BUSINESS_FILE}.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
-            <maxFileSize>50MB</maxFileSize>
-            <maxHistory>15</maxHistory>
-            <totalSizeCap>2GB</totalSizeCap>
-        </rollingPolicy>
-    </appender>
+    <!-- ============ 本地 / 非 OpenShift:控制台 + 文件 ============ -->
+    <springProfile name="!ocp">
+        <!-- ============ 文件:业务日志 ============ -->
+        <appender name="BUSINESS" class="ch.qos.logback.core.rolling.RollingFileAppender">
+            <file>${BUSINESS_FILE}.log</file>
+            <encoder>
+                <pattern>${log-pattern}</pattern>
+                <charset>UTF-8</charset>
+            </encoder>
+            <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                <fileNamePattern>${BUSINESS_FILE}.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+                <maxFileSize>50MB</maxFileSize>
+                <maxHistory>15</maxHistory>
+                <totalSizeCap>2GB</totalSizeCap>
+            </rollingPolicy>
+        </appender>
 
 
 
-    <!-- ============ 文件:指标日志 ============ -->
-    <appender name="METRICS" class="ch.qos.logback.core.rolling.RollingFileAppender">
-        <file>${METRICS_FILE}.log</file>
-        <encoder>
-            <pattern>${METRICS_PATTERN}</pattern>
-            <charset>UTF-8</charset>
-        </encoder>
-        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
-            <fileNamePattern>${METRICS_FILE}.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
-            <maxFileSize>50MB</maxFileSize>
-            <maxHistory>15</maxHistory>
-            <totalSizeCap>2GB</totalSizeCap>
-        </rollingPolicy>
-    </appender>
+        <!-- ============ 文件:指标日志 ============ -->
+        <appender name="METRICS" class="ch.qos.logback.core.rolling.RollingFileAppender">
+            <file>${METRICS_FILE}.log</file>
+            <encoder>
+                <pattern>${METRICS_PATTERN}</pattern>
+                <charset>UTF-8</charset>
+            </encoder>
+            <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                <fileNamePattern>${METRICS_FILE}.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+                <maxFileSize>50MB</maxFileSize>
+                <maxHistory>15</maxHistory>
+                <totalSizeCap>2GB</totalSizeCap>
+            </rollingPolicy>
+        </appender>
 
-    <!-- 指标日志:单独落盘到指标文件,同时输出到控制台;additivity=false 避免回流到业务文件 -->
-    <logger name="METRICS" level="INFO" additivity="false">
-        <appender-ref ref="METRICS"/>
-<!--        <appender-ref ref="CONSOLE"/>-->
-    </logger>
+        <!-- 指标日志:单独落盘到指标文件,同时输出到控制台;additivity=false 避免回流到业务文件 -->
+        <logger name="METRICS" level="INFO" additivity="false">
+            <appender-ref ref="METRICS"/>
+    <!--        <appender-ref ref="CONSOLE"/>-->
+        </logger>
 
-    <!-- ============ 文件:Logbook 审计日志 ============ -->
-    <appender name="LOGBOOK_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
-        <file>${LOGBOOK_FILE}.log</file>
-        <encoder>
-            <pattern>${log-pattern}</pattern>
-            <charset>UTF-8</charset>
-        </encoder>
-        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
-            <fileNamePattern>${LOGBOOK_FILE}.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
-            <maxFileSize>50MB</maxFileSize>
-            <maxHistory>15</maxHistory>
-            <totalSizeCap>2GB</totalSizeCap>
-        </rollingPolicy>
-    </appender>
+        <!-- ============ 文件:Logbook 审计日志 ============ -->
+        <appender name="LOGBOOK_FILE" class="ch.qos.logback.core.rolling.RollingFileAppender">
+            <file>${LOGBOOK_FILE}.log</file>
+            <encoder>
+                <pattern>${log-pattern}</pattern>
+                <charset>UTF-8</charset>
+            </encoder>
+            <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+                <fileNamePattern>${LOGBOOK_FILE}.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+                <maxFileSize>50MB</maxFileSize>
+                <maxHistory>15</maxHistory>
+                <totalSizeCap>2GB</totalSizeCap>
+            </rollingPolicy>
+        </appender>
 
-    <!-- Logbook 审计量大、格式(splunk/json/http,见 application.yml logbook.format.style)与业务日志不同,
-         独立落盘 + 独立滚动策略,且不回流业务文件(additivity=false)。AsyncAppender 把落盘/控制台 I/O
-         摘出请求热路径——LogbookHttpExecHandler 在 hc5 exec chain 里同步调用 sink.write(),不异步化的话
-         这段 I/O 直接算在下游调用耗时里。neverBlock=true 保证队列打满时丢日志而不是阻塞调用线程;
-         discardingThreshold=0 关掉"队列超 80% 自动丢 TRACE/DEBUG/INFO"的默认行为——Logbook 全部走
-         TRACE,默认阈值会把审计日志整体误伤,只有 neverBlock 兜底的整队列丢弃才是我们想要的降级方式。 -->
-    <appender name="ASYNC_LOGBOOK" class="ch.qos.logback.classic.AsyncAppender">
-        <queueSize>2048</queueSize>
-        <discardingThreshold>0</discardingThreshold>
-        <neverBlock>true</neverBlock>
-        <appender-ref ref="LOGBOOK_FILE"/>
-        <appender-ref ref="CONSOLE"/>
-    </appender>
+        <!-- Logbook 审计量大、格式(splunk/json/http,见 application.yml logbook.format.style)与业务日志不同,
+             独立落盘 + 独立滚动策略,且不回流业务文件(additivity=false)。AsyncAppender 把落盘/控制台 I/O
+             摘出请求热路径——LogbookHttpExecHandler 在 hc5 exec chain 里同步调用 sink.write(),不异步化的话
+             这段 I/O 直接算在下游调用耗时里。neverBlock=true 保证队列打满时丢日志而不是阻塞调用线程;
+             discardingThreshold=0 关掉"队列超 80% 自动丢 TRACE/DEBUG/INFO"的默认行为——Logbook 全部走
+             TRACE,默认阈值会把审计日志整体误伤,只有 neverBlock 兜底的整队列丢弃才是我们想要的降级方式。 -->
+        <appender name="ASYNC_LOGBOOK" class="ch.qos.logback.classic.AsyncAppender">
+            <queueSize>2048</queueSize>
+            <discardingThreshold>0</discardingThreshold>
+            <neverBlock>true</neverBlock>
+            <appender-ref ref="LOGBOOK_FILE"/>
+            <appender-ref ref="CONSOLE"/>
+        </appender>
 
-    <!-- Zalando Logbook writes audit blocks at TRACE on this logger; without this line the
-         request/response audit (servlet filter + hc5 LogbookHttpExecHandler) is silently off. -->
-    <logger name="org.zalando.logbook" level="TRACE" additivity="false">
-<!--        <appender-ref ref="ASYNC_LOGBOOK"/>-->
-        <appender-ref ref="BUSINESS"/>
-        <appender-ref ref="CONSOLE"/>
-    </logger>
+        <!-- Zalando Logbook writes audit blocks at TRACE on this logger; without this line the
+             request/response audit (servlet filter + hc5 LogbookHttpExecHandler) is silently off. -->
+        <logger name="org.zalando.logbook" level="TRACE" additivity="false">
+    <!--        <appender-ref ref="ASYNC_LOGBOOK"/>-->
+            <appender-ref ref="BUSINESS"/>
+            <appender-ref ref="CONSOLE"/>
+        </logger>
 
-    <!--<logger name="org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager" level="debug" additivity="false">
-        <appender-ref ref="CONSOLE"/>
-        <appender-ref ref="BUSINESS"/>
-    </logger>-->
+        <!--<logger name="org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager" level="debug" additivity="false">
+            <appender-ref ref="CONSOLE"/>
+            <appender-ref ref="BUSINESS"/>
+        </logger>-->
 
-    <!-- 连接关闭可见性:"http-outgoing-N close connection GRACEFUL|IMMEDIATE" 来自这个 logger,
-         不是 PoolingHttpClientConnectionManager —— 后者的 "Closing connections idle longer than"
-         被上面的 PoolLeasedOnlyTurboFilter 拦掉,而且只说明扫描跑了、不说明真关了连接。
-         IdleConnectionEvictor 的 closeIdle、TTL 到期、异常关闭都打同一行,按时间点区分;
-         每次请求还会多一行 "set socket timeout to ..."。排查完调回 INFO。 -->
-    <logger name="org.apache.hc.client5.http.impl.io.DefaultManagedHttpClientConnection" level="debug" additivity="false">
-        <appender-ref ref="CONSOLE"/>
-        <appender-ref ref="BUSINESS"/>
-    </logger>
+        <!-- 连接关闭可见性:"http-outgoing-N close connection GRACEFUL|IMMEDIATE" 来自这个 logger,
+             不是 PoolingHttpClientConnectionManager —— 后者的 "Closing connections idle longer than"
+             被上面的 PoolLeasedOnlyTurboFilter 拦掉,而且只说明扫描跑了、不说明真关了连接。
+             IdleConnectionEvictor 的 closeIdle、TTL 到期、异常关闭都打同一行,按时间点区分;
+             每次请求还会多一行 "set socket timeout to ..."。排查完调回 INFO。 -->
+        <logger name="org.apache.hc.client5.http.impl.io.DefaultManagedHttpClientConnection" level="debug" additivity="false">
+            <appender-ref ref="CONSOLE"/>
+            <appender-ref ref="BUSINESS"/>
+        </logger>
 
-<!--    <logger name="org.apache.hc.client5.http.wire" level="debug" additivity="false">-->
-<!--        <appender-ref ref="CONSOLE"/>-->
-<!--        <appender-ref ref="BUSINESS"/>-->
-<!--    </logger>-->
+    <!--    <logger name="org.apache.hc.client5.http.wire" level="debug" additivity="false">-->
+    <!--        <appender-ref ref="CONSOLE"/>-->
+    <!--        <appender-ref ref="BUSINESS"/>-->
+    <!--    </logger>-->
 
-    <!-- 业务日志:控制台 + 业务文件 + OTLP -->
-    <root level="INFO">
-        <appender-ref ref="CONSOLE"/>
-        <appender-ref ref="BUSINESS"/>
-    </root>
+        <!-- 业务日志:控制台 + 业务文件 + OTLP -->
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+            <appender-ref ref="BUSINESS"/>
+        </root>
+    </springProfile>
+
+    <!-- ============ OpenShift(profile ocp):只写控制台 ============
+         集群的日志采集读容器 stdout;Pod 文件系统是临时的,随机 UID 也未必能写 ./logs。
+         所以这里不声明任何文件 appender。指标日志和 Logbook 审计照样分 logger,便于在日志平台按 logger 名过滤。
+         docs/ocp-deployment.md -->
+    <springProfile name="ocp">
+        <logger name="METRICS" level="INFO" additivity="false">
+            <appender-ref ref="CONSOLE"/>
+        </logger>
+        <logger name="org.zalando.logbook" level="TRACE" additivity="false">
+            <appender-ref ref="CONSOLE"/>
+        </logger>
+        <root level="INFO">
+            <appender-ref ref="CONSOLE"/>
+        </root>
+    </springProfile>
 
 </configuration>

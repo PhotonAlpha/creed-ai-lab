@@ -116,4 +116,36 @@ class StickyMetadataServiceInstanceListSupplierTest {
     void theNoArgGetHasNoRequestToPinOnAndPassesTheAliveListThrough() {
         assertThat(supplierOver(alive).get().blockFirst()).isEqualTo(alive);
     }
+
+    // ---- OpenShift: the sticky value lives on the pod, not in getMetadata() ----
+
+    private static ServiceInstance pod(String host, Map<String, Map<String, String>> podMetadata) {
+        return new org.springframework.cloud.kubernetes.commons.discovery.DefaultKubernetesServiceInstance(
+                host, "payment-resource", host, 8443, Map.of("k8s_namespace", "creed-lab"), true, "creed-lab", null,
+                podMetadata);
+    }
+
+    @Test
+    void aKubernetesInstanceIsMatchedOnItsPodLabel() {
+        String key = "statefulset.kubernetes.io/pod-name";
+        ServiceInstance p0 = pod("10.128.2.17", Map.of("labels", Map.of(key, "payment-resource-0")));
+        ServiceInstance p1 = pod("10.128.2.18", Map.of("labels", Map.of(key, "payment-resource-1")));
+
+        assertThat(StickyMetadataServiceInstanceListSupplier.select(List.of(p0, p1), "payment-resource-1", key))
+                .containsExactly(p1);
+        assertThat(StickyMetadataServiceInstanceListSupplier.select(List.of(p0, p1), "payment-resource-9", key))
+                .as("unknown pod: fall back").containsExactly(p0, p1);
+    }
+
+    @Test
+    void podAnnotationsAreLookedAtAfterLabelsAndMetadataWins() {
+        ServiceInstance annotated = pod("10.128.2.17", Map.of("annotations", Map.of("stickyId", "A")));
+        assertThat(StickyMetadataServiceInstanceListSupplier.stickyValue(annotated, "stickyId")).isEqualTo("A");
+
+        ServiceInstance both = new org.springframework.cloud.kubernetes.commons.discovery.DefaultKubernetesServiceInstance(
+                "x", "payment-resource", "10.128.2.19", 8443, Map.of("stickyId", "META"), true, "creed-lab", null,
+                Map.of("labels", Map.of("stickyId", "LABEL")));
+        assertThat(StickyMetadataServiceInstanceListSupplier.stickyValue(both, "stickyId")).isEqualTo("META");
+    }
 }
+

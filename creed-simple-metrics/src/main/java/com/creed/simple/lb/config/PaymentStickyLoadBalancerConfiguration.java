@@ -25,6 +25,8 @@ public class PaymentStickyLoadBalancerConfiguration {
     @Bean
     ServiceInstanceListSupplier paymentStickyServiceInstanceListSupplier(ConfigurableApplicationContext context) {
         return new StickyMetadataServiceInstanceListSupplier(
-                PartnerLoadBalancerConfiguration.healthCheckedSupplier(context));
+                PartnerLoadBalancerConfiguration.healthCheckedSupplier(context),
+                context.getEnvironment().getProperty("creed.lb.sticky.metadata-key",
+                        StickyMetadataServiceInstanceListSupplier.STICKY_METADATA_KEY));
     }
 }

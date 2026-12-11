@@ -1,0 +1,64 @@
+# NOT applied with this module (not in base/kustomization.yaml): what each DOWNSTREAM service must look like for
+# simple-metrics' Kubernetes discovery to find it. catalog-resource and order-resource as the first two objects;
+# payment-resource as a StatefulSet because sticky routing needs a per-pod value. docs/ocp-deployment.md §3.
+#
+# Contract:
+#   - Service name = the service-id simple-metrics calls (https://catalog-resource/..., camel-context.xml)
+#   - label creed.io/discovery: "true"       (application-ocp.yml spring.cloud.kubernetes.discovery.service-labels)
+#   - a port named https                     (primary-port-name; also what makes the instance secure)
+#   - the pod's certificate carries DNS:<service>.<namespace>.svc   (OcpServiceNameTlsConfiguration checks it)
+#   - GET /actuator/health on that https port answers 200 (simple-metrics' load-balancer health check), or set
+#     spring.cloud.loadbalancer.clients.<service>.health-check.path in the ConfigMap
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalog-resource
+  labels: { app: catalog-resource, creed.io/discovery: "true" }
+spec:
+  selector: { app: catalog-resource }
+  ports:
+    - { name: https, port: 8443, targetPort: https }
+---
+# payment-resource: a StatefulSet - every pod gets the label statefulset.kubernetes.io/pod-name=payment-resource-N,
+# which application-ocp.yml names as the sticky key (creed.lb.sticky.metadata-key). Cookie: stickyId=payment-resource-1
+# pins a caller to that pod. A Deployment's pods are interchangeable and cannot carry different values.
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-resource
+  labels: { app: payment-resource, creed.io/discovery: "true" }
+spec:
+  selector: { app: payment-resource }
+  ports:
+    - { name: https, port: 8443, targetPort: https }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: payment-resource-headless     # the StatefulSet's governing Service (stable pod DNS); not a service-id
+spec:
+  clusterIP: None
+  selector: { app: payment-resource }
+  ports:
+    - { name: https, port: 8443, targetPort: https }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: payment-resource
+spec:
+  serviceName: payment-resource-headless
+  replicas: 2
+  selector:
+    matchLabels: { app: payment-resource }
+  template:
+    metadata:
+      labels: { app: payment-resource }
+    spec:
+      containers:
+        - name: payment-resource
+          image: image-registry.openshift-image-registry.svc:5000/creed-lab/payment-resource:latest
+          ports:
+            - { name: https, containerPort: 8443 }
+          readinessProbe:
+            httpGet: { path: /actuator/health/readiness, port: https, scheme: HTTPS }

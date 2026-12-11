@@ -1,0 +1,92 @@
+# Profile `ocp`: what every OpenShift deployment of this module shares. Write-up: docs/ocp-deployment.md.
+#
+#   SPRING_PROFILES_ACTIVE=ocp,prometheus      (naming profiles replaces spring.profiles.active=local, and `local` is
+#                                               what pulls in prometheus - list it again)
+#
+# Three more sources, all mounted by openshift-learning/manifests/simple-metrics/base/deployment.yaml:
+#   /etc/creed/config/application-ocp.yml  ConfigMap simple-metrics-config: per-environment values. Loaded via
+#                                          SPRING_CONFIG_ADDITIONAL_LOCATION, it overrides THIS file key by key.
+#   /etc/creed/secrets/<NAME>              Secret simple-metrics-passwords, one file per property (configtree, below).
+#   /etc/creed/pki/*.p12                   Secret simple-metrics-pki: the keystores SslBundleConfiguration opens.
+# Read once at startup: a changed ConfigMap / Secret needs `oc rollout restart deploy/simple-metrics`.
+
+spring:
+  config:
+    import:
+      # Secret simple-metrics-passwords mounted as files: file name = property name, content = value.
+      # CREED_ORDER_KEYSTORE_PASSWORD / CREED_ORDER_TRUSTSTORE_PASSWORD are read by SslBundleConfiguration's @Value.
+      - "optional:configtree:/etc/creed/secrets/"
+  cloud:
+    # One source of truth on OpenShift: ConfigMap + Secret. application.yml imports "optional:configserver:", which
+    # would otherwise try http://localhost:8888 at every start.
+    config:
+      enabled: false
+    discovery:
+      client:
+        simple:
+          # application.yml's localhost list stays for local runs; here it is emptied (a list is replaced, not merged).
+          # The composite DiscoveryClient returns the first non-empty answer, so Kubernetes discovery takes over.
+          instances:
+            catalog-resource: []
+            order-resource: []
+            payment-resource: []
+    # Kubernetes discovery (spring-cloud-starter-kubernetes-client; active only on a cluster): instances = the ready
+    # pods behind the Service of the same name as the service-id, from informer caches.
+    kubernetes:
+      discovery:
+        # this pod's namespace (the service account's) - no all-namespaces, no extra RBAC
+        use-endpoint-slices: true
+        # the port the instance URI uses; port name https also makes the instance secure (ServicePortSecureResolver)
+        primary-port-name: https
+        # only Services labelled so are service-ids: keeps getServices() - the route planner's registry check - to
+        # the downstream clusters, not every Service of the namespace
+        # (brackets: a map key with "/" loses it otherwise - Boot keeps only [a-z0-9.-] of an unbracketed key)
+        service-labels:
+          "[creed.io/discovery]": "true"
+        metadata:
+          # pod labels -> KubernetesServiceInstance.podMetadata(); payment's sticky value is a pod label (below)
+          add-pod-labels: true
+  lifecycle:
+    # SIGTERM -> stop taking requests, finish the running ones; the pod's preStop sleep covers the endpoint removal
+    timeout-per-shutdown-phase: 20s
+
+server:
+  shutdown: graceful
+
+creed:
+  # The keystores (Secret simple-metrics-pki). Absolute: the "start from the repo root" rule of local runs is gone.
+  rootPath: /etc/creed/pki
+  # httpd + mod_cluster is replaced by the Route (HAProxy) in front and Services inside.
+  mod-cluster:
+    enabled: false
+  lb:
+    # Every outbound connection goes to a pod IP; OcpServiceNameTlsConfiguration checks the certificate for the name of
+    # the Service owning that IP instead (camel-http, RestClients, LB health check). Downstream certificates carry it.
+    tls-server-name: "{serviceId}.{namespace}.svc"
+    sticky:
+      # every StatefulSet pod carries this label = its pod name: payment-resource-0, -1 ... A Deployment's pods cannot
+      # get per-pod values. The caller pins with Cookie: stickyId=payment-resource-1.
+      metadata-key: statefulset.kubernetes.io/pod-name
+  jwt:
+    # No localhost default here: the Route's URL, set in the ConfigMap (or CREED_JWT_ISSUER). Unset = startup fails.
+    issuer: ${CREED_JWT_ISSUER}
+
+management:
+  # Actuator on its own plain-HTTP port, never routed: probes and the Prometheus scrape use it inside the cluster.
+  # (TomcatHttpsConfiguration customizes the main server only, so this one stays HTTP.)
+  server:
+    port: 8097
+  endpoints:
+    web:
+      exposure:
+        # application.yml exposes "*" (env, heapdump, beans ...) for local work - not on a cluster
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true          # /actuator/health/{liveness,readiness}; automatic on Kubernetes, explicit here
+
+logging:
+  # logback-spring.xml's <springProfile name="ocp">: console only - the cluster's log collector reads stdout
+  level:
+    org.apache.hc.client5.http.impl.io.DefaultManagedHttpClientConnection: INFO

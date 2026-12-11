@@ -9,6 +9,10 @@ manifests/
 │   ├── Dockerfile.multistage      # 第 04 章（可选）
 │   ├── base/                      # 第 02/03/10 章：deployment / service / route / servicemonitor + kustomization.yaml
 │   └── overlays/{dev,prod}/       # 第 08 章
+├── simple-metrics/               # creed-simple-metrics（方案 a：Kubernetes 服务发现），见该模块 docs/ocp-deployment.md
+│   ├── Dockerfile
+│   ├── base/                      # sa + rbac + configmap + deployment + service + route（passthrough）+ kustomization
+│   └── downstream-contract.yaml   # 下游 Service / payment StatefulSet 必须满足的约定（不随本模块 apply）
 ├── pipeline/                      # 第 07 章：pipeline.yaml、triggers.yaml
 └── argocd/                        # 第 08 章：Application
 ```

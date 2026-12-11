@@ -1,0 +1,11 @@
+# simple-metrics itself: NOT labelled creed.io/discovery - it is a caller, not a service-id of the mesh.
+apiVersion: v1
+kind: Service
+metadata:
+  name: simple-metrics
+  labels: { app: simple-metrics }
+spec:
+  selector: { app: simple-metrics }
+  ports:
+    - { name: https, port: 8096, targetPort: https }
+    - { name: management, port: 8097, targetPort: management }   # Prometheus scrape, in-cluster only
