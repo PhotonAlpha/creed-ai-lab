@@ -1,0 +1,14 @@
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: resource-security
+  labels: { app: resource-security }
+spec:
+  # the issuer in configmap.yaml is this host + /api/security - change both together
+  host: resource-security-creed-lab.apps-crc.testing
+  to: { kind: Service, name: resource-security }
+  port: { targetPort: http }
+  tls:
+    # the router terminates TLS, router -> pod is plain HTTP inside the cluster (the app has no TLS listener)
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

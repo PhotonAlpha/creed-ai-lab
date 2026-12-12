@@ -1,0 +1,15 @@
+# oc apply -k openshift-learning/manifests/resource-security/base
+#   (after the two Secrets exist - creed-resource/creed-resource-security/docs/ocp-deployment.md §2)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+labels:
+  - pairs: { app.kubernetes.io/part-of: creed }
+    includeSelectors: false
+resources:
+  - configmap.yaml
+  - deployment.yaml
+  - service.yaml
+  - route.yaml
+# Not here, on purpose (manifests/README.md: no Secret values in git):
+#   Secret resource-security-jwt-key    jwt-keystore.p12 (the signing key)   oc create secret generic --from-file
+#   Secret resource-security-passwords  its password (configtree file)       oc create secret generic --from-literal

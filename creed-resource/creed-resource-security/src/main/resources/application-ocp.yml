@@ -1,0 +1,54 @@
+# Profile ocp - OpenShift. What differs from a local run, and where each value comes from in the pod:
+#
+#   /etc/creed/config/   ConfigMap resource-security-config  (application-ocp.yml: issuer, key alias, token life ...)
+#                        read via SPRING_CONFIG_ADDITIONAL_LOCATION - its values win over this file
+#   /etc/creed/secrets/  Secret resource-security-passwords  configtree: file name = property name
+#   /etc/creed/pki/      Secret resource-security-jwt-key    jwt-keystore.p12, the signing key
+#
+# Manifests and steps: openshift-learning/manifests/resource-security/, docs/ocp-deployment.md.
+# The directories are overridable (CREED_CONFIG_SECRETS_DIR, CREED_PKI_DIR) - OcpProfileTest points them at a temp dir.
+spring:
+  config:
+    # optional: a missing Secret is not an import error here - the required placeholders below fail instead, and
+    # name the property
+    import: "optional:configtree:${CREED_CONFIG_SECRETS_DIR:/etc/creed/secrets/}"
+  ssl:
+    bundle:
+      jks:
+        creed-security-jwt:
+          key:
+            # the ConfigMap names the alias of the key it was given
+            alias: "${CREED_SECURITY_JWT_KEY_ALIAS:creed-security-jwt}"
+            # from the Secret (configtree file CREED_SECURITY_JWT_KEYSTORE_PASSWORD); no default on OpenShift - the
+            # `changeit` of application.yml must never sign a real token
+            password: "${CREED_SECURITY_JWT_KEYSTORE_PASSWORD}"
+          keystore:
+            location: "file:${CREED_PKI_DIR:/etc/creed/pki}/jwt-keystore.p12"
+            password: "${CREED_SECURITY_JWT_KEYSTORE_PASSWORD}"
+            type: PKCS12
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+
+server:
+  # finish in-flight requests on SIGTERM (after the preStop sleep); terminationGracePeriodSeconds must exceed both
+  shutdown: graceful
+  # behind the OpenShift router (edge TLS): X-Forwarded-Proto/Host make redirects and Location headers https
+  forward-headers-strategy: native
+
+creed:
+  jwt:
+    # required, from the ConfigMap: the Route's external URL + context path. No default - a wrong iss would be signed
+    # into every token and refused by every verifier configured with the right one.
+    issuer: "${CREED_SECURITY_JWT_ISSUER}"
+
+management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+logging:
+  # creed-common-metrics' logback writes files to logging.file.path; the image's working dir is not writable for the
+  # random UID - LOGGING_FILE_PATH=/tmp/logs in the image. stdout is what `oc logs` and the cluster's collector read.
+  level:
+    com.creed.resource.security: INFO

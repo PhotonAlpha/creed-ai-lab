@@ -68,9 +68,18 @@
 
     <build>
         <plugins>
+            <!-- repackage bound explicitly (the parent is not spring-boot-starter-parent): `package` makes the executable
+                 jar the OpenShift image runs (openshift-learning/manifests/resource-security/Dockerfile) -->
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <goals>
+                            <goal>repackage</goal>
+                        </goals>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

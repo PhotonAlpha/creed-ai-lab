@@ -63,10 +63,21 @@ public class JwtConfiguration {
     @Bean
     JWKSource<SecurityContext> jwkSource(SslBundles sslBundles, JwtProperties properties) {
         String name = properties.keyBundle();
-        SslBundle bundle = sslBundles.getBundle(name);
+        SslBundle bundle;
+        KeyStore keyStore;
+        try {
+            bundle = sslBundles.getBundle(name);
+            keyStore = bundle.getStores().getKeyStore(); // the file is read here, lazily
+        } catch (RuntimeException ex) {
+            // The usual cause on OpenShift is a missing password: the binder leaves an unresolvable ${...} as literal
+            // text, so the store is opened with the string "${CREED_SECURITY_JWT_KEYSTORE_PASSWORD}" and the error
+            // only says "keystore password was incorrect"
+            throw new IllegalStateException("Cannot open the JWT signing key, SSL bundle '" + name + "': "
+                    + ex.getMessage() + " - check the keystore file and its password (CREED_SECURITY_JWT_KEYSTORE_PASSWORD;"
+                    + " on OpenShift Secrets resource-security-jwt-key / resource-security-passwords)", ex);
+        }
         SslBundleKey key = bundle.getKey();
         try {
-            KeyStore keyStore = bundle.getStores().getKeyStore();
             // PKCS12 from CA-Generation.sh: the key password is the store password; the bundle must name it
             // (key.password), JWK.load cannot recover the private key without it
             char[] keyPassword = key.getPassword() != null ? key.getPassword().toCharArray() : null;

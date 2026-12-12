@@ -1,0 +1,31 @@
+# Non-secret settings of profile ocp. Mounted as a directory at /etc/creed/config and read through
+# SPRING_CONFIG_ADDITIONAL_LOCATION, so this application-ocp.yml wins over the one packaged in the jar (but not over
+# environment variables). Only what differs per cluster goes here; the rest stays in the jar.
+# A change needs a restart (Spring reads config once): oc rollout restart deploy/resource-security
+# No passwords here - Secret resource-security-passwords.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: resource-security-config
+  labels: { app: resource-security }
+data:
+  application-ocp.yml: |
+    creed:
+      jwt:
+        # iss of every token: the Route's URL + context path (route.yaml host). Required - no default on OpenShift.
+        issuer: https://resource-security-creed-lab.apps-crc.testing/api/security
+        types:
+          access:
+            ttl: 5m
+            refresh-window: 60s
+    spring:
+      ssl:
+        bundle:
+          jks:
+            creed-security-jwt:
+              key:
+                # alias of the key entry in Secret resource-security-jwt-key's jwt-keystore.p12
+                alias: creed-security-jwt
+    logging:
+      level:
+        com.creed.resource.security: INFO

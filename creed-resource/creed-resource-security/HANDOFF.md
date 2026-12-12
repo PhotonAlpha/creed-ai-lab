@@ -18,6 +18,11 @@ bottom; section 1 mints the tokens). Profile **`dev-token`** adds `POST /dev/tok
 credentials) — the only way to get a token by hand, since this service verifies but authenticates nobody; 404 without
 the profile, WARN at startup with it. `CREED_SECURITY_ACCESS_TTL=90s` makes the refresh observable by hand.
 
+**OpenShift**: profile `ocp` (`application-ocp.yml`: configtree `/etc/creed/secrets/`, key `/etc/creed/pki/jwt-keystore.p12`,
+issuer required) + `openshift-learning/manifests/resource-security/` (Dockerfile, ConfigMap, Deployment, Service, edge
+Route; the two Secrets are created with `oc`, never committed). Steps and the ConfigMap / Secret mechanics:
+`docs/ocp-deployment.md`. `package` makes the executable jar (`repackage` bound).
+
 ## Current state
 
 - **Dependencies**: `spring-boot-starter-security` + `spring-security-oauth2-jose` (Nimbus, `NimbusJwtEncoder` /
@@ -36,8 +41,9 @@ the profile, WARN at startup with it. `CREED_SECURITY_ACCESS_TTL=90s` makes the 
      `SCOPE_actuator`; every other endpoint `SCOPE_actuator`.
   2. the rest: `/me` any token; `/notes` GET `notes.read`, POST / DELETE `notes.write` (+ owner or `notes.admin` via
      `@PreAuthorize` in `NoteService`); `/admin/**` `notes.admin`; `POST /dev/token` open; anything else `denyAll`.
-- Tests: `SecurityApiTest` (30, MockMvc on the full context, tokens from `AccessTokenIssuer`, movable clock) +
-  `DevTokenControllerTest` (2, profile `dev-token`).
+- Tests: `SecurityApiTest` (30, MockMvc on the full context, tokens from `AccessTokenIssuer`, movable clock),
+  `DevTokenControllerTest` (2, profile `dev-token`), `OcpProfileTest` (5: profile `ocp` on the manifests' own ConfigMap,
+  a configtree password and a temp key dir; Deployment / Route consistency).
 
 ## Landmines
 
@@ -56,6 +62,10 @@ the profile, WARN at startup with it. `CREED_SECURITY_ACCESS_TTL=90s` makes the 
   here: it would shadow the shared one entirely.
 - `AccessTokenAuthenticationFilter` must not be a `@Bean`: Boot would register it in the servlet container too, outside
   the security chain.
+- **An unresolvable `${…}` is bound as literal text**, not an error: with no password the keystore is opened with the
+  string `${CREED_SECURITY_JWT_KEYSTORE_PASSWORD}`. `JwtConfiguration#jwkSource` turns the store failure into a message
+  naming the property and Secrets; the Deployment lists the Secret key in `items`, so a missing key stops the pod at
+  mount time already.
 - A static nested `@TestConfiguration` is not picked up for `@Nested` test classes — `SecurityApiTest` `@Import`s it.
 
 ## Open items
