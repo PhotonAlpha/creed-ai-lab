@@ -16,6 +16,8 @@ HTTP `9000`, context-path `/auth-server`. No HTTPS listener here. Discovery docu
 
 - Spring Authorization Server wired in `config/AuthorizationServerConfiguration` with an
   **`InMemoryRegisteredClientRepository`** — clients, scopes and grant types are code, not config.
+  Three `SecurityFilterChain`s (protocol endpoints / Basic for `/actuator` + `/api/load` / form login
+  fallback), how they cooperate in the code flow: `docs/security-filter-chains.md`.
 - `config/GatewayRestTemplateConfiguration` is the **canonical mTLS HTTP-client pattern** other
   modules copy: pooled Apache HttpClient 5 as `@Bean(destroyMethod="close")` with
   `setConnectionManagerShared(true)`, the `creed-gateway-trust` bundle, `@ConfigurationProperties`
