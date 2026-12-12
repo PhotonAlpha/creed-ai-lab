@@ -1,0 +1,27 @@
+# The actuator profile cannot be un-included: keep its OTel starter from reaching for a collector.
+server:
+  port: 0
+otel:
+  sdk:
+    disabled: true
+spring:
+  ssl:
+    bundle:
+      jks:
+        # A throwaway key generated for the tests (keytool, CN=creed-security-jwt-test) - not the PKI
+        creed-security-jwt:
+          key:
+            alias: creed-security-jwt-test
+            password: test-only
+          keystore:
+            location: classpath:jwt-test-keystore.p12
+            password: test-only
+            type: PKCS12
+creed:
+  jwt:
+    issuer: http://localhost/api/security
+    leeway: 60s
+    types:
+      access:
+        ttl: 5m
+        refresh-window: 60s

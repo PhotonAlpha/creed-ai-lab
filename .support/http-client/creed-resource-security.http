@@ -1,0 +1,328 @@
+# creed-resource-security — Spring Security, JWT only: every request is authenticated by its Bearer access token
+# (at+jwt, RS256) and nothing else. No users, no passwords, no login. Plain HTTP on 18113, context path /api/security.
+#
+# The service only VERIFIES tokens. To have some to send, run it with profile dev-token, which adds POST /dev/token
+# (any sub / scope, no credentials - a test aid, 404 without the profile). From the repo root (the key is the PKI's
+# creed-gateway-partner keystore):
+#
+#   mvn -pl creed-resource/creed-resource-security spring-boot:run -Dspring-boot.run.workingDirectory="$PWD" \
+#       -Dspring-boot.run.profiles=dev-token
+#
+# To try the refresh by hand, add a short token life: CREED_SECURITY_ACCESS_TTL=90s mvn ... (refreshed from 30s after
+# issue - 60s window - and accepted until 60s past exp - leeway).
+#
+# Run top to bottom: section 1 stores the tokens (client.global) for the rest.
+#
+# Scopes: notes.read, notes.write (POST / DELETE own), notes.admin (DELETE any, /admin), actuator (actuator endpoints).
+
+@base = http://localhost:18113/api/security
+
+########################################################################################################################
+# 1. Tokens (profile dev-token)
+########################################################################################################################
+
+### 1.1 reader: notes.read
+POST {{base}}/dev/token
+Content-Type: application/json
+
+{
+  "subject": "reader",
+  "scope": "notes.read"
+}
+
+> {%
+    client.test("200 + Bearer token", () => {
+        client.assert(response.status === 200, "status " + response.status + " - is profile dev-token on?");
+        client.assert(response.body.token_type === "Bearer");
+    });
+    client.global.set("reader_token", response.body.access_token);
+%}
+
+### 1.2 writer: notes.read notes.write
+POST {{base}}/dev/token
+Content-Type: application/json
+
+{
+  "subject": "writer",
+  "scope": "notes.read notes.write"
+}
+
+> {%
+    client.global.set("writer_token", response.body.access_token);
+%}
+
+### 1.3 writer2: a second writer, for the ownership checks
+POST {{base}}/dev/token
+Content-Type: application/json
+
+{
+  "subject": "writer2",
+  "scope": "notes.read notes.write"
+}
+
+> {%
+    client.global.set("writer2_token", response.body.access_token);
+%}
+
+### 1.4 admin: every scope, actuator included
+POST {{base}}/dev/token
+Content-Type: application/json
+
+{
+  "subject": "admin",
+  "scope": "notes.read notes.write notes.admin actuator"
+}
+
+> {%
+    client.global.set("admin_token", response.body.access_token);
+%}
+
+### 1.5 "admin" with notes.read only: the scope in the token counts, not the name
+POST {{base}}/dev/token
+Content-Type: application/json
+
+{
+  "subject": "admin",
+  "scope": "notes.read"
+}
+
+> {%
+    client.global.set("admin_readonly_token", response.body.access_token);
+%}
+
+### 1.6 ops: actuator only (a monitoring client)
+POST {{base}}/dev/token
+Content-Type: application/json
+
+{
+  "subject": "ops",
+  "scope": "actuator"
+}
+
+> {%
+    client.global.set("ops_token", response.body.access_token);
+%}
+
+### 1.7 scope missing → 400 (bean validation)
+POST {{base}}/dev/token
+Content-Type: application/json
+
+{
+  "subject": "reader"
+}
+
+########################################################################################################################
+# 2. Bearer token
+########################################################################################################################
+
+### 2.1 /me without a token → 401, WWW-Authenticate: Bearer
+GET {{base}}/me
+
+### 2.2 /me with garbage → 401, WWW-Authenticate: Bearer error="invalid_token" ... Malformed token
+GET {{base}}/me
+Authorization: Bearer not-a-jwt
+
+### 2.2b Basic credentials are not a way in → 401 with a Bearer challenge (there is no user store)
+GET {{base}}/me
+Authorization: Basic dXNlcjpwYXNzd29yZA==
+
+### 2.2c a bad token on an open endpoint is still 401 (never treated as anonymous)
+GET {{base}}/actuator/health
+Authorization: Bearer not-a-jwt
+
+### 2.3 /me as reader → subject, authorities (SCOPE_notes.read), jti, iat / exp, aboutToExpire / expiredWithinLeeway
+GET {{base}}/me
+Authorization: Bearer {{reader_token}}
+
+### 2.4 /me as admin
+GET {{base}}/me
+Authorization: Bearer {{admin_token}}
+
+########################################################################################################################
+# 3. Notes — scope per HTTP method, ownership by @PreAuthorize
+########################################################################################################################
+
+### 3.1 reader lists notes → 200
+GET {{base}}/notes
+Authorization: Bearer {{reader_token}}
+
+### 3.2 reader creates a note → 403, WWW-Authenticate: Bearer error="insufficient_scope"
+POST {{base}}/notes
+Authorization: Bearer {{reader_token}}
+Content-Type: application/json
+
+{
+  "title": "reader cannot write"
+}
+
+### 3.2b no token at all on a POST → 403 {"error":"csrf"} (CSRF is on; only Bearer requests are exempt)
+POST {{base}}/notes
+Content-Type: application/json
+
+{
+  "title": "anonymous"
+}
+
+### 3.3 writer creates a note → 201 + Location; its id is kept as note_id
+POST {{base}}/notes
+Authorization: Bearer {{writer_token}}
+Content-Type: application/json
+
+{
+  "title": "writer's note",
+  "content": "only writer or an admin may delete it"
+}
+
+> {%
+    client.test("201, owner writer", () => {
+        client.assert(response.status === 201, "status " + response.status);
+        client.assert(response.body.owner === "writer");
+    });
+    client.global.set("note_id", response.body.id);
+%}
+
+### 3.4 anyone with notes.read reads it → 200
+GET {{base}}/notes/{{note_id}}
+Authorization: Bearer {{writer2_token}}
+
+### 3.5 writer2 deletes writer's note → 403 (has notes.write, not the owner)
+DELETE {{base}}/notes/{{note_id}}
+Authorization: Bearer {{writer2_token}}
+
+### 3.6 writer deletes its own note → 204
+DELETE {{base}}/notes/{{note_id}}
+Authorization: Bearer {{writer_token}}
+
+### 3.7 again → 404 (gone; a missing id is 404 for everyone, never 403)
+DELETE {{base}}/notes/{{note_id}}
+Authorization: Bearer {{writer_token}}
+
+### 3.8 writer creates another note, for the admin to delete
+POST {{base}}/notes
+Authorization: Bearer {{writer_token}}
+Content-Type: application/json
+
+{
+  "title": "admin removes this one"
+}
+
+> {%
+    client.global.set("note_id", response.body.id);
+%}
+
+### 3.9 admin deletes someone else's note → 204 (SCOPE_notes.admin)
+DELETE {{base}}/notes/{{note_id}}
+Authorization: Bearer {{admin_token}}
+
+### 3.10 title missing → 400
+POST {{base}}/notes
+Authorization: Bearer {{writer_token}}
+Content-Type: application/json
+
+{
+  "content": "no title"
+}
+
+########################################################################################################################
+# 4. Admin
+########################################################################################################################
+
+### 4.1 writer → 403
+GET {{base}}/admin/notes/stats
+Authorization: Bearer {{writer_token}}
+
+### 4.2 admin → 200, notes per owner
+GET {{base}}/admin/notes/stats
+Authorization: Bearer {{admin_token}}
+
+### 4.3 "admin" with notes.read only → 403
+GET {{base}}/admin/notes/stats
+Authorization: Bearer {{admin_readonly_token}}
+
+### 4.4 a path no rule names → 403 even for admin (anyRequest().denyAll())
+GET {{base}}/not-mapped
+Authorization: Bearer {{admin_token}}
+
+########################################################################################################################
+# 5. Actuator — health open (details only with SCOPE_actuator), everything else SCOPE_actuator
+########################################################################################################################
+
+### 5.1 health, anonymous → 200 {"status":"UP"} without components
+GET {{base}}/actuator/health
+
+### 5.2 liveness / readiness probes, anonymous → 200
+GET {{base}}/actuator/health/liveness
+
+###
+GET {{base}}/actuator/health/readiness
+
+### 5.3 health as reader → still no details
+GET {{base}}/actuator/health
+Authorization: Bearer {{reader_token}}
+
+### 5.4 health as admin → components + details
+GET {{base}}/actuator/health
+Authorization: Bearer {{admin_token}}
+
+### 5.5 endpoint list, anonymous → 401
+GET {{base}}/actuator
+
+### 5.6 metrics as reader → 403 insufficient_scope
+GET {{base}}/actuator/metrics
+Authorization: Bearer {{reader_token}}
+
+### 5.7 metrics as ops (actuator scope only) → 200
+GET {{base}}/actuator/metrics
+Authorization: Bearer {{ops_token}}
+
+### 5.8 one meter: the API requests so far
+GET {{base}}/actuator/metrics/http.server.requests
+Authorization: Bearer {{admin_token}}
+
+### 5.9 env as admin → 200 (values masked by Boot's default show-values: never)
+GET {{base}}/actuator/env
+Authorization: Bearer {{admin_token}}
+
+### 5.10 prometheus as admin → 200 (a scraper needs a bearer token: Prometheus authorization.credentials_file)
+GET {{base}}/actuator/prometheus
+Authorization: Bearer {{admin_token}}
+
+########################################################################################################################
+# 6. Refresh (sliding expiry) — start the service with CREED_SECURITY_ACCESS_TTL=90s
+#
+#   now < exp - 60s               200, no X-Refreshed-Access-Token
+#   exp - 60s <= now <= exp + 60s 200 + X-Refreshed-Access-Token / -Expires-In (the old token still works)
+#   now > exp + 60s               401 "Jwt expired at ..."
+########################################################################################################################
+
+### 6.1 a fresh token, kept as probe_token
+POST {{base}}/dev/token
+Content-Type: application/json
+
+{
+  "subject": "writer",
+  "scope": "notes.read notes.write"
+}
+
+> {%
+    client.global.set("probe_token", response.body.access_token);
+%}
+
+### 6.2 right away → no refresh header. Wait 30s+ (TTL 90s) and run again: X-Refreshed-Access-Token appears and is
+# stored as probe_token, so the next run uses the fresh one (and gets no header again)
+GET {{base}}/me
+Authorization: Bearer {{probe_token}}
+
+> {%
+    const fresh = response.headers.valueOf("X-Refreshed-Access-Token");
+    if (fresh) {
+        client.log("refreshed; expires in " + response.headers.valueOf("X-Refreshed-Access-Token-Expires-In") + "s");
+        client.global.set("probe_token", fresh);
+    } else {
+        client.log("no refresh: aboutToExpire=" + response.body.aboutToExpire);
+    }
+%}
+
+### 6.3 an old token past exp + leeway → 401 (run 2.5 min after 6.1 without running 6.2 in between)
+GET {{base}}/me
+Authorization: Bearer {{probe_token}}

@@ -23,5 +23,6 @@
         <module>creed-resource-veracode</module>
         <module>creed-resource-migration-risk</module>
         <module>creed-resource-lb-health</module>
+        <module>creed-resource-security</module>
     </modules>
 </project>

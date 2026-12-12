@@ -10,11 +10,68 @@
     </parent>
 
     <artifactId>creed-resource-security</artifactId>
+    <name>creed-resource-security</name>
+    <description>
+        Spring Security + self-issued JWT access tokens (at+jwt, RS256, key from an SSL bundle): login issues the
+        token, every API and the actuator endpoints are bearer-token resource-server endpoints, sliding refresh.
+    </description>
 
     <properties>
-        <maven.compiler.source>25</maven.compiler.source>
-        <maven.compiler.target>25</maven.compiler.target>
+        <maven.compiler.source>${java.version}</maven.compiler.source>
+        <maven.compiler.target>${java.version}</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
 
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-validation</artifactId>
+        </dependency>
+        <!-- Plain Spring Security: the bearer-token filter, entry point and access-denied handler are this module's own
+             (web/), not spring-security-oauth2-resource-server's. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security</artifactId>
+        </dependency>
+        <!-- JWT only: Nimbus JOSE + NimbusJwtEncoder / NimbusJwtDecoder / JwtClaimsSet (jwt/), as creed-simple-metrics.
+             Version from Boot's BOM; the raw nimbus-jose-jwt artifact is no longer pinned there. -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-oauth2-jose</artifactId>
+        </dependency>
+        <!-- spring.profiles.include: actuator (actuator endpoints, Prometheus, OTel) -->
+        <dependency>
+            <groupId>com.creed</groupId>
+            <artifactId>creed-common-metrics</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
 </project>

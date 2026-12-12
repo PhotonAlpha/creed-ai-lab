@@ -1,0 +1,56 @@
+# Spring Security, JWT only: requests are authenticated by a Bearer access token (at+jwt, RS256) and nothing else - no
+# users, no passwords. Plain HTTP on 18113, context path /api/security; the PKI is used only for the key (SSL bundle
+# creed-security-jwt), not for TLS. Profile dev-token adds POST /dev/token to mint test tokens.
+#
+#   mvn -pl creed-resource/creed-resource-security spring-boot:run -Dspring-boot.run.workingDirectory="$PWD" \
+#       -Dspring-boot.run.profiles=dev-token
+#
+# Try it: .support/http-client/creed-resource-security.http
+server:
+  port: ${CREED_SECURITY_PORT:18113}
+  servlet:
+    context-path: /api/security
+
+spring:
+  application:
+    name: creed-resource-security
+  # actuator = creed-common-metrics' shared actuator / OTel config; actuator-security (this module) comes after it, so
+  # its values win over the shared file's (exposure "*", show-details always)
+  profiles:
+    include: actuator, actuator-security
+  jackson:
+    use-jackson2-defaults: true
+  ssl:
+    bundle:
+      jks:
+        # The JWT signing key: the first RSA key entry the PKI already has (creed-gateway-partner, as creed-simple-metrics
+        # signs with). Not a TLS bundle - nothing listens with it. A key of its own = point these at another keystore.
+        creed-security-jwt:
+          key:
+            alias: "${CREED_SECURITY_JWT_KEY_ALIAS:creed-gateway-partner}"
+            # PKCS12 from CA-Generation.sh: key password = store password; without it JWK.load gets no private key
+            password: "${CREED_SECURITY_JWT_KEYSTORE_PASSWORD:changeit}"
+          keystore:
+            location: "${CREED_SECURITY_JWT_KEYSTORE:file:${creed.rootPath}/creed-gateway-partner-keystore.p12}"
+            password: "${CREED_SECURITY_JWT_KEYSTORE_PASSWORD:changeit}"
+            type: PKCS12
+
+creed:
+  rootPath: ".support/scripts/pki" # relative to the repo root - run with -Dspring-boot.run.workingDirectory="$PWD"
+  jwt:
+    issuer: "${CREED_SECURITY_JWT_ISSUER:http://localhost:18113/api/security}"
+    # exp / nbf tolerance; also how long after exp a token is still accepted (and refreshed)
+    leeway: ${CREED_SECURITY_JWT_LEEWAY:60s}
+    key-bundle: creed-security-jwt
+    types:
+      access:
+        audience: creed-resource-security
+        # CREED_SECURITY_ACCESS_TTL=90s makes the refresh testable by hand: the token enters the window after 30s
+        ttl: ${CREED_SECURITY_ACCESS_TTL:5m}
+        required-claims: sub, scope
+        # a token this close to exp (or past it, within the leeway) gets a fresh one in X-Refreshed-Access-Token
+        refresh-window: ${CREED_SECURITY_ACCESS_REFRESH_WINDOW:60s}
+
+logging:
+  level:
+    com.creed.resource.security: ${CREED_SECURITY_LOG_LEVEL:INFO}

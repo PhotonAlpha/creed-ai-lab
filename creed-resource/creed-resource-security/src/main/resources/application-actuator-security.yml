@@ -1,0 +1,11 @@
+# Included after creed-common-metrics' application-actuator.yml (spring.profiles.include order), so these win over it.
+# Who may call what is SecurityConfiguration's actuator chain: health open, the rest SCOPE_actuator.
+management:
+  endpoint:
+    health:
+      # open endpoint, but components / details only for a token with the actuator scope
+      show-details: when-authorized
+      roles: SCOPE_actuator
+      # /actuator/health/liveness and /readiness (probe groups) - open like health itself
+      probes:
+        enabled: true
