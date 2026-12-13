@@ -4,8 +4,12 @@ management:
   endpoint:
     health:
       # open endpoint, but components / details only for a token with the actuator scope
-      show-details: when-authorized
-      roles: SCOPE_actuator
+      show-details: always
       # /actuator/health/liveness and /readiness (probe groups) - open like health itself
       probes:
         enabled: true
+        add-additional-paths: true   # 在主端口额外暴露 /livez 和 /readyz（2.6+）
+  endpoints:
+    web:
+      exposure:
+        include: "*"

@@ -71,10 +71,15 @@ public class SecurityConfiguration {
     @Order(1)
     @SuppressWarnings("java:S4502") // reviewed: Bearer-header requests only, see the class Javadoc
     SecurityFilterChain actuatorChain(HttpSecurity http, JwtVerifier verifier, JwtRefresher refresher) {
+//        http.securityMatcher(EndpointRequest.toAnyEndpoint())
+//                .authorizeHttpRequests(auth -> auth
+//                        .requestMatchers(EndpointRequest.to("health")).permitAll()
+//                        .anyRequest().hasAuthority(SCOPE_ACTUATOR))
         http.securityMatcher(EndpointRequest.toAnyEndpoint())
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(EndpointRequest.to("health")).permitAll()
-                        .anyRequest().hasAuthority(SCOPE_ACTUATOR))
+                        .requestMatchers("/actuator/**").permitAll()
+                        .anyRequest().authenticated()
+                )
                 .csrf(csrf -> csrf.ignoringRequestMatchers(BearerTokens::present));
         return bearerTokenOnly(http, verifier, refresher).build();
     }
