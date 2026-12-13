@@ -17,7 +17,7 @@ spring:
   # actuator = creed-common-metrics' shared actuator / OTel config; actuator-security (this module) comes after it, so
   # its values win over the shared file's (exposure "*", show-details always)
   profiles:
-    include: actuator, actuator-security
+    include: actuator, actuator-security, dev-token
   jackson:
     use-jackson2-defaults: true
   ssl:

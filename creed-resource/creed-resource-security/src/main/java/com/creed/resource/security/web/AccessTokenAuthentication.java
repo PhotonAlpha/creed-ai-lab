@@ -1,5 +1,7 @@
 package com.creed.resource.security.web;
 
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -15,6 +17,8 @@ import java.util.List;
  * entry of the space-separated {@code scope} claim (the convention {@code hasAuthority("SCOPE_notes.read")} and
  * {@code management.endpoint.health.roles} are written against).
  */
+@Getter
+@EqualsAndHashCode(callSuper = true)
 public class AccessTokenAuthentication extends AbstractAuthenticationToken {
 
     public static final String SCOPE_PREFIX = "SCOPE_";
@@ -27,14 +31,10 @@ public class AccessTokenAuthentication extends AbstractAuthenticationToken {
         setAuthenticated(true);
     }
 
-    public Jwt getToken() {
-        return token;
-    }
-
     /** The token value: {@code getCredentials()} is what {@code eraseCredentials} and loggers may touch - keep it the Jwt. */
     @Override
     public Object getCredentials() {
-        return token;
+        return getToken();
     }
 
     @Override

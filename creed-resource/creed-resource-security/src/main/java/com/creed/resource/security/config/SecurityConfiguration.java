@@ -70,8 +70,7 @@ public class SecurityConfiguration {
     @Bean
     @Order(1)
     @SuppressWarnings("java:S4502") // reviewed: Bearer-header requests only, see the class Javadoc
-    SecurityFilterChain actuatorChain(HttpSecurity http, JwtVerifier verifier, JwtRefresher refresher)
-            throws Exception {
+    SecurityFilterChain actuatorChain(HttpSecurity http, JwtVerifier verifier, JwtRefresher refresher) {
         http.securityMatcher(EndpointRequest.toAnyEndpoint())
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(EndpointRequest.to("health")).permitAll()
@@ -83,7 +82,7 @@ public class SecurityConfiguration {
     @Bean
     @Order(2)
     @SuppressWarnings("java:S4502") // reviewed: Bearer-header requests + POST /dev/token only, see the class Javadoc
-    SecurityFilterChain apiChain(HttpSecurity http, JwtVerifier verifier, JwtRefresher refresher) throws Exception {
+    SecurityFilterChain apiChain(HttpSecurity http, JwtVerifier verifier, JwtRefresher refresher) {
         http.authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, DEV_TOKEN).permitAll()
                         // the error dispatch of an already-refused request goes through the chain again
@@ -100,8 +99,7 @@ public class SecurityConfiguration {
         return bearerTokenOnly(http, verifier, refresher).build();
     }
 
-    private static HttpSecurity bearerTokenOnly(HttpSecurity http, JwtVerifier verifier, JwtRefresher refresher)
-            throws Exception {
+    private static HttpSecurity bearerTokenOnly(HttpSecurity http, JwtVerifier verifier, JwtRefresher refresher) {
         BearerTokenAuthenticationEntryPoint entryPoint = new BearerTokenAuthenticationEntryPoint();
         return http
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
