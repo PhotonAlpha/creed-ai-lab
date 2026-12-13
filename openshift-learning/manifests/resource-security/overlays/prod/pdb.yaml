@@ -1,0 +1,10 @@
+# prod only: a voluntary disruption (node drain, cluster upgrade) never leaves fewer than two serving pods
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: resource-security
+  labels: { app: resource-security }
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels: { app: resource-security }

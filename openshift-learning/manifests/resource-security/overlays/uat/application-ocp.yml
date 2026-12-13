@@ -1,0 +1,22 @@
+# ConfigMap resource-security-config for UAT (namespace creed-lab-uat). Replaces base/application-ocp.yml as a whole
+# (behavior: replace), so every key the base sets is repeated here. Non-secret only.
+creed:
+  jwt:
+    # = route-host.yaml's host + the context path. Per environment on purpose: a token carries its iss, so a
+    # token from another environment fails here even if the keys were the same.
+    issuer: https://resource-security-creed-lab-uat.apps-crc.testing/api/security
+    types:
+      access:
+        ttl: 5m
+        refresh-window: 60s
+spring:
+  ssl:
+    bundle:
+      jks:
+        creed-security-jwt:
+          key:
+            # alias of the key entry in this namespace's Secret resource-security-jwt-key
+            alias: creed-security-jwt
+logging:
+  level:
+    com.creed.resource.security: INFO

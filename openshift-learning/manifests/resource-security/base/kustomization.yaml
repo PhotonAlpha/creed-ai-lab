@@ -1,15 +1,25 @@
-# oc apply -k openshift-learning/manifests/resource-security/base
-#   (after the two Secrets exist - creed-resource/creed-resource-security/docs/ocp-deployment.md §2)
+# oc apply -k openshift-learning/manifests/resource-security/base          (the creed-lab project, chapters 02-06)
+# oc apply -k openshift-learning/manifests/resource-security/overlays/sit  (one per environment, chapter 08 practice)
+#   after the two Secrets exist in that namespace - creed-resource/creed-resource-security/docs/ocp-deployment.md §3
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 labels:
   - pairs: { app.kubernetes.io/part-of: creed }
     includeSelectors: false
 resources:
-  - configmap.yaml
   - deployment.yaml
   - service.yaml
   - route.yaml
+# Generated, not a plain configmap.yaml: the name gets a content hash (resource-security-config-<hash>) and the
+# Deployment's reference is rewritten to it, so a changed file rolls the pods - Spring reads it only at startup.
+# It must be generated HERE: an overlay's `behavior: replace` on a plain ConfigMap of the base keeps the bare name,
+# no hash, and the rollout silently does not happen.
+configMapGenerator:
+  - name: resource-security-config
+    options:
+      labels: { app: resource-security }
+    files:
+      - application-ocp.yml
 # Not here, on purpose (manifests/README.md: no Secret values in git):
 #   Secret resource-security-jwt-key    jwt-keystore.p12 (the signing key)   oc create secret generic --from-file
 #   Secret resource-security-passwords  its password (configtree file)       oc create secret generic --from-literal

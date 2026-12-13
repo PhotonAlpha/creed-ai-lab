@@ -19,8 +19,9 @@ credentials) — the only way to get a token by hand, since this service verifie
 the profile, WARN at startup with it. `CREED_SECURITY_ACCESS_TTL=90s` makes the refresh observable by hand.
 
 **OpenShift**: profile `ocp` (`application-ocp.yml`: configtree `/etc/creed/secrets/`, key `/etc/creed/pki/jwt-keystore.p12`,
-issuer required) + `openshift-learning/manifests/resource-security/` (Dockerfile, ConfigMap, Deployment, Service, edge
-Route; the two Secrets are created with `oc`, never committed). Steps and the ConfigMap / Secret mechanics:
+issuer required) + `openshift-learning/manifests/resource-security/` (Dockerfile, kustomize base: ConfigMap generated from
+`base/application-ocp.yml`, Deployment, Service, edge Route; overlays `sit` / `uat` / `prod` replace that whole file and
+patch host / replicas — chapter 08 practice 1; the two Secrets are created per namespace with `oc`, never committed). Steps and the ConfigMap / Secret mechanics:
 `docs/ocp-deployment.md`. `package` makes the executable jar (`repackage` bound).
 
 ## Current state
@@ -42,8 +43,9 @@ Route; the two Secrets are created with `oc`, never committed). Steps and the Co
   2. the rest: `/me` any token; `/notes` GET `notes.read`, POST / DELETE `notes.write` (+ owner or `notes.admin` via
      `@PreAuthorize` in `NoteService`); `/admin/**` `notes.admin`; `POST /dev/token` open; anything else `denyAll`.
 - Tests: `SecurityApiTest` (30, MockMvc on the full context, tokens from `AccessTokenIssuer`, movable clock),
-  `DevTokenControllerTest` (2, profile `dev-token`), `OcpProfileTest` (5: profile `ocp` on the manifests' own ConfigMap,
-  a configtree password and a temp key dir; Deployment / Route consistency).
+  `DevTokenControllerTest` (2, profile `dev-token`), `OcpProfileTest` (11: profile `ocp` on the manifests' own `application-ocp.yml` of base and
+  each overlay, a configtree password and a temp key dir; Deployment / Route consistency; every overlay repeats every
+  base key, every environment has its own issuer).
 
 ## Landmines
 

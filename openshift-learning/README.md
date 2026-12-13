@@ -55,6 +55,7 @@
    目的是看到机制本身，而不只是看到效果。例如：ClusterIP 在 OVN 里是什么、粘滞 cookie 里存的是什么、
    Tekton 怎么让一个 Pod 里的容器按顺序执行。很多实验会故意把东西弄坏，再从现象倒推原因。
    第 03 章另有三个落到 veracode 代码里的进阶练习（HTTPS + keystore 密码、ConfigMap 配置目录、actuator 值来源与脱敏）。
+   第 08 章的进阶练习用 resource-security 做 SIT / UAT / PROD 三个 overlay（整文件替换的 ConfigMap、每个环境一把密钥）。
 6. **常见坑**：这个仓库的应用在 OCP 上一定会踩到的坑（例如随机 UID、可执行 jar、OTel 导出）。
 7. **参考文档**：官方文档的入口和对应章节名。
 

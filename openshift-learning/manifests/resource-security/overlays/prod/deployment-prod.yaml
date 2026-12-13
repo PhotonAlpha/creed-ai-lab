@@ -1,0 +1,22 @@
+# prod only: room for a real load, and no two replicas on one node (a node drain or loss takes one pod, not two)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: resource-security
+spec:
+  template:
+    spec:
+      containers:
+        - name: resource-security
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+            limits: { memory: 1Gi }
+      affinity:
+        podAntiAffinity:
+          # preferred, not required: CRC has a single node, a required rule would leave two of three pods Pending
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: { app: resource-security }

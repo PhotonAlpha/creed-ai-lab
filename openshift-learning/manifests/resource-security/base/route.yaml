@@ -4,7 +4,7 @@ metadata:
   name: resource-security
   labels: { app: resource-security }
 spec:
-  # the issuer in configmap.yaml is this host + /api/security - change both together
+  # the issuer in application-ocp.yml (ConfigMap) is this host + /api/security - change both together
   host: resource-security-creed-lab.apps-crc.testing
   to: { kind: Service, name: resource-security }
   port: { targetPort: http }

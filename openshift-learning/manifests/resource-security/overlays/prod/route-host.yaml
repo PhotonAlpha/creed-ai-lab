@@ -1,0 +1,4 @@
+# the issuer in application-ocp.yml is this host + /api/security - change both together (OcpOverlaysTest checks it)
+- op: replace
+  path: /spec/host
+  value: resource-security-creed-lab-prod.apps-crc.testing

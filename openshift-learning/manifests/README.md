@@ -9,7 +9,8 @@ manifests/
 │   ├── Dockerfile.multistage      # 第 04 章（可选）
 │   ├── base/                      # 第 02/03/10 章：deployment / service / route / servicemonitor + kustomization.yaml
 │   └── overlays/{dev,prod}/       # 第 08 章
-├── resource-security/            # creed-resource-security：Dockerfile + base/（ConfigMap、Deployment、Service、Route），
+├── resource-security/            # creed-resource-security：Dockerfile + base/（ConfigMap 由 application-ocp.yml 生成、
+│                                  #   Deployment、Service、Route）+ overlays/{sit,uat,prod}/（第 08 章进阶练习 1），
 │                                  #   Secret 不入库 — creed-resource/creed-resource-security/docs/ocp-deployment.md
 ├── pipeline/                      # 第 07 章：pipeline.yaml、triggers.yaml
 └── argocd/                        # 第 08 章：Application

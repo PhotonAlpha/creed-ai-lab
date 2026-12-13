@@ -1,5 +1,5 @@
 # creed-resource-security on OpenShift. Build context = a temporary directory holding app.jar and this file only
-# (creed-resource/creed-resource-security/docs/ocp-deployment.md §3):
+# (creed-resource/creed-resource-security/docs/ocp-deployment.md §4):
 #   mvn -q -pl creed-resource/creed-resource-security -am -DskipTests package   (repackage is bound: executable jar)
 FROM registry.access.redhat.com/ubi9/openjdk-21-runtime
 

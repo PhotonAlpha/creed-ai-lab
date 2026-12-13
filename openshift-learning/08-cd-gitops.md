@@ -3,6 +3,7 @@
 ## 目标
 
 - 把前面手工 `oc apply` 的 YAML 整理成 **Kustomize 的 base 加 dev/prod 两个 overlay**，放进 `openshift-learning/manifests/`。
+- 进阶练习：resource-security 的 SIT / UAT / PROD 三个环境，**同一个镜像、同一个 profile**，差异只放在 overlay 和每个 namespace 的 Secret 里。
 - 安装 OpenShift GitOps，用 Argo CD Application 把 Git 中的状态同步到 `creed-lab-dev` 和 `creed-lab-prod` 两个项目。
 - 打通 CI 到 CD：流水线产出新镜像后**更新 Git 中的镜像标签**，Argo CD 再把它同步到集群。
 
@@ -116,6 +117,125 @@ git commit -am "ci: veracode dev -> $(params.commit)" && git push
 - [ ] 手动执行 `oc scale deploy/veracode --replicas=5 -n creed-lab-dev`，几秒后被 selfHeal 改回 Git 中的值
 - [ ] 在 Git 里删掉 Route 并推送，集群里的 Route 也被删除（prune 生效）
 - [ ] 完整跑通一次：push 代码 → 流水线 → Git 中的标签更新 → dev 环境滚动发布到新的 SHA
+
+## 进阶练习
+
+### 练习 1：resource-security 按 SIT / UAT / PROD 分环境配置
+
+**背景**：上面的 veracode 只分了 dev / prod，而且差异都是 `literals` 形式的环境变量。`creed-resource-security`
+（`manifests/resource-security/`）更接近真实项目：配置是 ConfigMap 里的**一个 yml 文件**
+（`application-ocp.yml`，经 `SPRING_CONFIG_ADDITIONAL_LOCATION` 读入），密码和签名密钥在两个 Secret 里。
+要做的是：**同一个镜像、同一个 profile `ocp`**，部署到 `creed-lab-sit`、`creed-lab-uat`、`creed-lab-prod` 三个项目，
+每个环境的 issuer、token 有效期、日志级别、副本数和密钥都不同。
+
+**要点**
+
+- **不要在 jar 里加 `application-sit.yml` / `application-uat.yml` / `application-prod.yml`**。那样改一个环境的配置要重新打镜像，
+  「SIT 测过的镜像原样晋级到 PROD」就不成立了。环境差异属于集群，放在 overlay 里；jar 里只留所有环境都相同的东西
+  （`application-ocp.yml` 里的挂载路径、优雅停机、探针）。
+- **四层，各管一件事**：
+
+  | 层 | 放什么 | 谁改 |
+  |---|---|---|
+  | jar：`application.yml` + `application-ocp.yml` | 所有环境都一样的配置；`issuer` 和密码故意不给默认值 | 开发，随镜像发布 |
+  | `base/application-ocp.yml`（ConfigMap） | `creed-lab` 项目（第 02–06 章）的值，同时是 overlay 的模板 | — |
+  | `overlays/<env>/application-ocp.yml` + 补丁 | 本环境的 issuer / TTL / 日志 / key 别名、Route host、副本数、镜像 tag | 走 PR |
+  | 每个 namespace 自己的 Secret | keystore 和它的密码，**每个环境一把密钥** | `oc create secret`，不进 Git |
+
+- **`behavior: replace` 是整个文件替换**，不是按 key 合并：ConfigMap 里 `application-ocp.yml` 只是一个 data key。
+  overlay 的文件漏写一个 key，这个值不会回退到 base 的值，而是回退到 **jar 里的默认值**。issuer 漏写时启动直接失败，
+  其他 key 漏写时则会静默用上默认值，不会报错。
+  想按 key 覆盖，可以在 overlay 里再挂一个文件（如 `application-ocp-env.yml`）并加 profile，但这样层数更多，这里不用。
+- **issuer 必须等于本环境 Route 的 URL**，并且每个环境的 issuer 都不一样。token 里带着 `iss`，所以即使几个环境误用了同一把密钥，
+  SIT 签发的 token 到了 PROD 也会因为 `iss` 不对被拒绝。不过这只是第二道防线，PROD 仍然要用自己的密钥。
+- **Secret 不进 overlay**：`secretGenerator` 要求明文文件在仓库里，违反 `manifests/README.md` 的规则。
+  每个 namespace 手工创建一次（或用第 11 章的 Sealed Secrets / External Secrets）。
+
+**步骤**
+
+```bash
+# 0. 三个项目，并允许它们从 creed-lab 的 ImageStream 拉镜像（同第 08 章步骤 2）
+for e in sit uat prod; do
+  oc new-project creed-lab-$e
+  oc policy add-role-to-group system:image-puller system:serviceaccounts:creed-lab-$e -n creed-lab
+done
+
+# 1. 先体会一个坑：base 用普通的 configmap.yaml、overlay 用 configMapGenerator + behavior: replace 时，
+#    ConfigMap 的名字有没有哈希后缀？（仓库里的 base 已经改好；想复现，把改之前的版本临时放回来，
+#    在 base/kustomization.yaml 里把 configMapGenerator 换成 resources: [configmap.yaml]，看完再 git checkout 还原）
+git show 30ed8f3:openshift-learning/manifests/resource-security/base/configmap.yaml \
+  > openshift-learning/manifests/resource-security/base/configmap.yaml
+oc kustomize openshift-learning/manifests/resource-security/overlays/sit | grep -n 'resource-security-config'
+#    答案见下面「机制」第一条
+
+# 2. 每个环境一把密钥（PROD 的别名也不同，overlay 的 application-ocp.yml 要写对）
+for e in sit uat prod; do
+  alias=creed-security-jwt; [ $e = prod ] && alias=creed-security-jwt-prod
+  PW=$(openssl rand -base64 24)
+  keytool -genkeypair -alias $alias -keyalg RSA -keysize 2048 -validity 365 -dname "CN=resource-security-$e" \
+    -storetype PKCS12 -keystore tmp/jwt-$e.p12 -storepass "$PW" -keypass "$PW"
+  oc create secret generic resource-security-jwt-key   -n creed-lab-$e --from-file=jwt-keystore.p12=tmp/jwt-$e.p12
+  oc create secret generic resource-security-passwords -n creed-lab-$e --from-literal=CREED_SECURITY_JWT_KEYSTORE_PASSWORD="$PW"
+done
+
+# 3. 部署
+for e in sit uat prod; do
+  oc apply -k openshift-learning/manifests/resource-security/overlays/$e
+  oc rollout status deploy/resource-security -n creed-lab-$e
+done
+```
+
+<details>
+<summary>参考答案：已经写在 manifests 里</summary>
+
+```
+manifests/resource-security/
+├── base/
+│   ├── kustomization.yaml        # configMapGenerator: resource-security-config ← application-ocp.yml
+│   ├── application-ocp.yml       # creed-lab 项目的值（原来的 configmap.yaml 拆成文件）
+│   └── deployment.yaml / service.yaml / route.yaml
+└── overlays/
+    ├── sit/   kustomization.yaml  application-ocp.yml  route-host.yaml   # 1 副本，TTL 15m / 窗口 5m，DEBUG
+    ├── uat/   kustomization.yaml  application-ocp.yml  route-host.yaml   # 2 副本，5m / 60s，INFO
+    └── prod/  kustomization.yaml  application-ocp.yml  route-host.yaml   # 3 副本，5m / 60s，WARN，key 别名 -prod
+               deployment-prod.yaml  pdb.yaml                              # 更大的 resources + 反亲和；PDB minAvailable 2
+```
+
+每个 overlay 的 `kustomization.yaml` 做五件事：`namespace`、`app.kubernetes.io/environment` 标签（不进 selector）、
+`images` 的 tag、用本目录的 `application-ocp.yml` **replace** base 的 ConfigMap、两个 JSON patch（Route host、副本数）。
+
+为什么 base 的 ConfigMap 也改成了 `configMapGenerator`：见下面「机制」第一条。
+
+`creed-resource-security` 的 `OcpProfileTest` 不依赖 kustomize 二进制，直接读这些文件：
+- 用 base 和三个 overlay 的 `application-ocp.yml` 各启动一次 `ocp` profile，确认 issuer 等于该环境的 Route host + `/api/security`，并能签发、验证 token；
+- 每个 overlay 的文件包含 base 的全部 key（防止 replace 漏掉 key）；
+- 四个环境的 issuer 互不相同。
+
+</details>
+
+**机制**
+
+- **哈希后缀只给「生成出来的」ConfigMap**。base 里是普通的 `configmap.yaml` 时，overlay 的 `behavior: replace`
+  虽然换掉了内容，但名字仍是 `resource-security-config`，没有哈希；加 `options.disableNameSuffixHash: false` 也没用
+  （kustomize v5.7 实测）。结果是 ConfigMap 改了，Deployment 模板没变，**Pod 不会滚动**，新配置要等下一次重启才生效。
+  所以 base 自己也要用 `configMapGenerator`，名字才会变成 `resource-security-config-<hash>`，Deployment 里的引用也会被同步改写。
+- **`oc apply -k` 不删除旧的 ConfigMap**：每改一次就会多留一个 `resource-security-config-<旧哈希>`。回滚时旧的 ReplicaSet 还要引用它，
+  所以这正好有用；清理交给 Argo CD 的 prune，或者 `oc apply --prune -l app=resource-security`。
+- **`labels` 的 `includeSelectors: false`**：Deployment 的 `spec.selector` 创建后不能修改。如果环境标签加进了 selector，
+  以后再改标签，apply 时就会报 `field is immutable`。
+- **PROD 的反亲和用 `preferred` 而不是 `required`**：CRC 只有一个节点，用 `required` 的话 3 个副本里有 2 个会一直 Pending。
+  PDB `minAvailable: 2` 在单节点上会让 `oc adm drain` 卡住，这是有意的，可以观察 PDB 是怎么挡住驱逐的。
+
+**验证**
+
+- [ ] `oc kustomize overlays/{sit,uat,prod}` 三份渲染结果：ConfigMap 哈希、namespace、replicas、Route host、issuer 都不同
+- [ ] 改 `overlays/uat/application-ocp.yml` 里的 `ttl`，再渲染一次：哈希变了，Deployment 里的引用也跟着变；`oc apply -k` 后 UAT 自动滚动，SIT 和 PROD 不受影响
+- [ ] 每个环境 `curl https://<host>/api/security/actuator/health` 都返回 200
+- [ ] 用 SIT 的密钥和 issuer 签发一个 token 拿去请求 PROD 的 `/me`，返回 401 `invalid_token`。再思考：如果两个环境用的是同一把密钥，被拒绝的原因会变成哪一条
+- [ ] 删掉 `overlays/prod/application-ocp.yml` 里的 `logging` 段，用 `/actuator/env/logging.level.com.creed.resource.security`
+      （需要带 `actuator` scope 的 token）确认值变成了 jar 里的默认值，而不是 base 的 `INFO`。这就是「整个文件替换」的含义
+- [ ] 照第 08 章步骤 3 为三个环境各写一个 Application：SIT 开启 `automated`，UAT、PROD 手动 Sync
+- [ ] `oc adm drain` CRC 的节点（演练完记得 `oc adm uncordon`），观察 PDB 让 PROD 至少保留 2 个 Pod
 
 ## 深入练习：看清机制
 

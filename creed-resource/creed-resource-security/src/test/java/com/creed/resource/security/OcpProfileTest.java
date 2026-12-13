@@ -8,6 +8,8 @@ import com.creed.resource.security.jwt.TokenType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.io.ClassPathResource;
@@ -20,21 +22,26 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * Profile {@code ocp} wired the way the pod is: the manifests' own ConfigMap ({@code application-ocp.yml} extracted from
- * {@code configmap.yaml}) as additional location, the password as a configtree file, {@code jwt-keystore.p12} in the
- * PKI directory - temp directories instead of {@code /etc/creed/*}. Also checks the Deployment against what the profile
- * reads, so a renamed mount or Secret key fails here, not in the cluster.
+ * Profile {@code ocp} wired the way the pod is: the manifests' own ConfigMap file ({@code application-ocp.yml} of
+ * {@code base/} or of an environment overlay - what its {@code configMapGenerator} puts in the ConfigMap) as additional
+ * location, the password as a configtree file, {@code jwt-keystore.p12} in the PKI directory - temp directories instead
+ * of {@code /etc/creed/*}. Also checks the Deployment against what the profile reads, so a renamed mount or Secret key
+ * fails here, not in the cluster; and each overlay's issuer against its Route host. No kustomize binary needed: the
+ * overlays only replace that one file and patch the host.
  */
 class OcpProfileTest {
 
-    static final Path MANIFESTS = Path.of("../../openshift-learning/manifests/resource-security/base");
+    static final Path ROOT = Path.of("../../openshift-learning/manifests/resource-security");
+    static final Path MANIFESTS = ROOT.resolve("base");
 
     @TempDir
     Path dir;
@@ -48,10 +55,15 @@ class OcpProfileTest {
         config = Files.createDirectories(dir.resolve("config"));
         secrets = Files.createDirectories(dir.resolve("secrets"));
         pki = Files.createDirectories(dir.resolve("pki"));
-        Files.writeString(config.resolve("application-ocp.yml"), configMapData().get("application-ocp.yml"));
+        useConfigOf("base");
         try (InputStream keystore = new ClassPathResource("jwt-test-keystore.p12").getInputStream()) {
             Files.copy(keystore, pki.resolve("jwt-keystore.p12"));
         }
+    }
+
+    void useConfigOf(String layer) throws Exception {
+        Files.copy(ROOT.resolve(layer).resolve("application-ocp.yml"), config.resolve("application-ocp.yml"),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
     }
 
     ConfigurableApplicationContext start(String... extraArgs) {
@@ -68,13 +80,16 @@ class OcpProfileTest {
         return new SpringApplicationBuilder(CreedResourceSecurityApplication.class).run(args.toArray(String[]::new));
     }
 
-    @Test
-    void startsWithConfigMapAndSecretAndSignsWithTheMountedKey() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"base", "overlays/sit", "overlays/uat", "overlays/prod"})
+    void startsWithConfigMapAndSecretAndSignsWithTheMountedKey(String layer) throws Exception {
+        useConfigOf(layer);
         Files.writeString(secrets.resolve("CREED_SECURITY_JWT_KEYSTORE_PASSWORD"), "test-only");
 
         try (ConfigurableApplicationContext context = start()) {
             JwtProperties properties = context.getBean(JwtProperties.class);
-            assertThat(properties.issuer()).isEqualTo("https://resource-security-creed-lab.apps-crc.testing/api/security");
+            // the issuer is the Route's URL: a mismatch would be signed into every token of that environment
+            assertThat(properties.issuer()).isEqualTo("https://" + routeHost(layer) + "/api/security");
 
             Jwt token = context.getBean(AccessTokenIssuer.class).issue("ops", List.of("actuator"));
             assertThat(context.getBean(JwtVerifier.class).verify(TokenType.ACCESS, token.getTokenValue()).getSubject())
@@ -126,16 +141,52 @@ class OcpProfileTest {
                 "key", "CREED_SECURITY_JWT_KEYSTORE_PASSWORD", "path", "CREED_SECURITY_JWT_KEYSTORE_PASSWORD"));
     }
 
-    @Test
-    void routeHostIsTheIssuersHost() throws Exception {
-        String host = (String) map(yaml(MANIFESTS.resolve("route.yaml")), "spec").get("host");
-        assertThat(configMapData().get("application-ocp.yml")).contains("issuer: https://" + host + "/api/security");
+    @ParameterizedTest
+    @ValueSource(strings = {"overlays/sit", "overlays/uat", "overlays/prod"})
+    void overlayReplacesTheWholeFileSoItRepeatsEveryKeyOfTheBase(String layer) throws Exception {
+        // behavior: replace swaps the file, nothing is merged key by key: a key the overlay forgets falls back to the
+        // jar, not to the base - for the issuer that is a startup failure, for the rest a silent default
+        assertThat(leafKeys("", yaml(ROOT.resolve(layer).resolve("application-ocp.yml"))))
+                .containsAll(leafKeys("", yaml(MANIFESTS.resolve("application-ocp.yml"))));
+        assertThat(Files.readString(ROOT.resolve(layer).resolve("kustomization.yaml")))
+                .contains("name: resource-security-config", "behavior: replace", "- application-ocp.yml");
     }
 
-    static Map<String, String> configMapData() throws Exception {
-        @SuppressWarnings("unchecked")
-        Map<String, String> data = (Map<String, String>) yaml(MANIFESTS.resolve("configmap.yaml")).get("data");
-        return data;
+    @Test
+    void everyEnvironmentHasItsOwnIssuer() throws Exception {
+        Set<String> hosts = new LinkedHashSet<>();
+        for (String layer : List.of("base", "overlays/sit", "overlays/uat", "overlays/prod")) {
+            hosts.add(routeHost(layer));
+        }
+        // a token's iss names the environment that signed it; two environments with one issuer accept each other's
+        assertThat(hosts).hasSize(4);
+    }
+
+    /** base: route.yaml's host; an overlay: the value its route-host.yaml JSON patch writes. */
+    @SuppressWarnings("unchecked")
+    static String routeHost(String layer) throws Exception {
+        if ("base".equals(layer)) {
+            return (String) map(yaml(MANIFESTS.resolve("route.yaml")), "spec").get("host");
+        }
+        try (InputStream in = Files.newInputStream(ROOT.resolve(layer).resolve("route-host.yaml"))) {
+            List<Map<String, Object>> ops = new Yaml(new SafeConstructor(new LoaderOptions())).load(in);
+            assertThat(ops).singleElement().satisfies(op -> assertThat(op.get("path")).isEqualTo("/spec/host"));
+            return (String) ops.getFirst().get("value");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    static Set<String> leafKeys(String prefix, Map<String, Object> node) {
+        Set<String> keys = new LinkedHashSet<>();
+        node.forEach((key, value) -> {
+            String path = prefix.isEmpty() ? key : prefix + "." + key;
+            if (value instanceof Map<?, ?> child) {
+                keys.addAll(leafKeys(path, (Map<String, Object>) child));
+            } else {
+                keys.add(path);
+            }
+        });
+        return keys;
     }
 
     static Map<String, Object> yaml(Path file) throws Exception {
