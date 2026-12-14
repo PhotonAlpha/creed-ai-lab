@@ -9,7 +9,6 @@ import com.creed.resource.security.web.BearerTokens;
 import org.springframework.boot.security.autoconfigure.actuate.web.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -27,14 +26,16 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
  * {@code UserDetailsServiceAutoConfiguration} - which would otherwise create a default user with a generated password -
  * is excluded ({@code spring.autoconfigure.exclude}).
  *
- * <p>Two stateless chains, the same filter and handlers in both:
+ * <p>One stateless chain. The rules are matched top-down, first match wins, so the order is the policy:
  * <ol>
- *   <li>{@code @Order(1)} actuator ({@link EndpointRequest#toAnyEndpoint()}): {@code health} (and its probe groups)
- *       open - Kubernetes probes and load balancers carry no token - with details only for {@code SCOPE_actuator}
- *       ({@code management.endpoint.health.show-details: when-authorized}); every other endpoint needs
- *       {@code SCOPE_actuator}, {@code prometheus} included (scrape with a bearer token).</li>
- *   <li>{@code @Order(2)} everything else: the use-case APIs by scope, any other path denied - a new endpoint is closed
- *       until a rule names it. {@code POST /dev/token} is open, and exists only with profile {@code dev-token}.</li>
+ *   <li>actuator: {@code health} (and its probe groups) open - Kubernetes probes and load balancers carry no token -
+ *       with details only for {@code SCOPE_actuator} ({@code management.endpoint.health.show-details:
+ *       when-authorized}); every other endpoint ({@link EndpointRequest#toAnyEndpoint()}) needs {@code SCOPE_actuator},
+ *       {@code prometheus} included (scrape with a bearer token). These come first: the catch-all
+ *       {@code denyAll} below would otherwise swallow them.</li>
+ *   <li>the use-case APIs by scope; {@code POST /dev/token} open, and it exists only with profile
+ *       {@code dev-token}.</li>
+ *   <li>anything else denied - a new endpoint is closed until a rule names it.</li>
  * </ol>
  * No token where one is needed = 401 {@code WWW-Authenticate: Bearer realm=…}; a bad token = 401
  * {@code error="invalid_token"} with the reason; missing scope / not the owner = 403 {@code error="insufficient_scope"}.
@@ -49,7 +50,7 @@ import org.springframework.security.web.servlet.util.matcher.PathPatternRequestM
  * A state-changing request without a Bearer header is therefore a 403 {@code {"error":"csrf"}} - before authorization
  * would have made it a 401.
  *
- * <p><b>Sonar S4502</b> is suppressed on the two chains, as a reviewed hotspot - there is no code shape it accepts here.
+ * <p><b>Sonar S4502</b> is suppressed on the chain, as a reviewed hotspot - there is no code shape it accepts here.
  * Its check (sonar-java {@code SpringSecurityDisableCSRFCheck}) flags every {@code CsrfConfigurer.disable /
  * ignoringRequestMatchers / ignoringAntMatchers / requireCsrfProtectionMatcher}, however narrow, and recognizes as
  * safe only a stateless {@code oauth2ResourceServer(...)} chain - which this module deliberately is not (plain Spring
@@ -68,27 +69,12 @@ public class SecurityConfiguration {
     static final String DEV_TOKEN = "/dev/token";
 
     @Bean
-    @Order(1)
-    @SuppressWarnings("java:S4502") // reviewed: Bearer-header requests only, see the class Javadoc
-    SecurityFilterChain actuatorChain(HttpSecurity http, JwtVerifier verifier, JwtRefresher refresher) {
-//        http.securityMatcher(EndpointRequest.toAnyEndpoint())
-//                .authorizeHttpRequests(auth -> auth
-//                        .requestMatchers(EndpointRequest.to("health")).permitAll()
-//                        .anyRequest().hasAuthority(SCOPE_ACTUATOR))
-        http.securityMatcher(EndpointRequest.toAnyEndpoint())
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/actuator/**").permitAll()
-                        .anyRequest().authenticated()
-                )
-                .csrf(csrf -> csrf.ignoringRequestMatchers(BearerTokens::present));
-        return bearerTokenOnly(http, verifier, refresher).build();
-    }
-
-    @Bean
-    @Order(2)
     @SuppressWarnings("java:S4502") // reviewed: Bearer-header requests + POST /dev/token only, see the class Javadoc
-    SecurityFilterChain apiChain(HttpSecurity http, JwtVerifier verifier, JwtRefresher refresher) {
+    SecurityFilterChain securityFilterChain(HttpSecurity http, JwtVerifier verifier, JwtRefresher refresher) {
         http.authorizeHttpRequests(auth -> auth
+                        // actuator first - see the class Javadoc; to("health") covers its probe groups too
+                        .requestMatchers(EndpointRequest.to("health")).permitAll()
+                        .requestMatchers(EndpointRequest.toAnyEndpoint()).hasAuthority(SCOPE_ACTUATOR)
                         .requestMatchers(HttpMethod.POST, DEV_TOKEN).permitAll()
                         // the error dispatch of an already-refused request goes through the chain again
                         .requestMatchers("/error").permitAll()

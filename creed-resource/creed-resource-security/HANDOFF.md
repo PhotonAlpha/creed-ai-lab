@@ -37,10 +37,10 @@ patch host / replicas — chapter 08 practice 1; the two Secrets are created per
 - `web/`: `AccessTokenAuthenticationFilter` (Bearer header → `JwtVerifier.verify(ACCESS)` → `AccessTokenAuthentication`
   with `SCOPE_<scope>` authorities; due → `X-Refreshed-Access-Token` + `-Expires-In`), `BearerTokenAuthenticationEntryPoint`
   (401, RFC 6750 challenge), `BearerTokenAccessDeniedHandler` (403 `insufficient_scope`, or `{"error":"csrf"}`).
-- `config/SecurityConfiguration`: two stateless chains, the same filter / handlers:
-  1. actuator (`EndpointRequest.toAnyEndpoint()`): `health` + probes open, details `when-authorized` with
-     `SCOPE_actuator`; every other endpoint `SCOPE_actuator`.
-  2. the rest: `/me` any token; `/notes` GET `notes.read`, POST / DELETE `notes.write` (+ owner or `notes.admin` via
+- `config/SecurityConfiguration`: **one** stateless chain (the actuator and API chains were merged), rules top-down:
+  1. actuator: `EndpointRequest.to("health")` (+ probes) open, details `when-authorized` with `SCOPE_actuator`; any
+     other endpoint (`EndpointRequest.toAnyEndpoint()`) `SCOPE_actuator`. Must stay above the catch-all `denyAll`.
+  2. `/me` any token; `/notes` GET `notes.read`, POST / DELETE `notes.write` (+ owner or `notes.admin` via
      `@PreAuthorize` in `NoteService`); `/admin/**` `notes.admin`; `POST /dev/token` open; anything else `denyAll`.
 - Tests: `SecurityApiTest` (30, MockMvc on the full context, tokens from `AccessTokenIssuer`, movable clock),
   `DevTokenControllerTest` (2, profile `dev-token`), `OcpProfileTest` (11: profile `ocp` on the manifests' own `application-ocp.yml` of base and
@@ -58,7 +58,7 @@ patch host / replicas — chapter 08 practice 1; the two Secrets are created per
   it, and nothing here reads a cookie) and `POST /dev/token`. A state-changing request without a Bearer header is
   therefore a CSRF 403, not a 401. Don't add `csrf.disable()` back to "fix" that. Sonar S4502 flags every narrowing
   (`ignoringRequestMatchers` included) and accepts only a stateless `oauth2ResourceServer` chain, so it is suppressed
-  (`@SuppressWarnings("java:S4502")`) on both chains as a reviewed hotspot — reason in `SecurityConfiguration`'s Javadoc.
+  (`@SuppressWarnings("java:S4502")`) on the chain as a reviewed hotspot — reason in `SecurityConfiguration`'s Javadoc.
 - `application-actuator.yml` (creed-common-metrics) sets `show-details: always`; the overrides live in
   `application-actuator-security.yml`, included **after** `actuator`. Don't name a file `application-actuator.yml`
   here: it would shadow the shared one entirely.
