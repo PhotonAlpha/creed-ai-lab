@@ -1,0 +1,12 @@
+# H2 in PostgreSQL mode with Flyway ON: the real V1 / V2 scripts, no Docker needed for `mvn test`.
+spring:
+  datasource:
+    url: "jdbc:h2:mem:creed_jdbc_test;DB_CLOSE_DELAY=-1;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE"
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+server:
+  port: 0
+logging:
+  level:
+    com.creed.resource.jdbc.sql: DEBUG

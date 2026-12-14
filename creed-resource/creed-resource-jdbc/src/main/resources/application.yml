@@ -1,0 +1,61 @@
+# Read-only queries over plain JDBC; the SQL lives in FreeMarker templates under sql/ (values bound as :name, never
+# interpolated - SqlTemplateLint fails startup otherwise). HTTP 18114, context path /api/jdbc. From the repo root:
+#
+#   mvn -pl creed-resource/creed-resource-jdbc spring-boot:run -Dspring-boot.run.workingDirectory="$PWD"
+#   ... -Dspring-boot.run.profiles=h2        no Docker: in-memory H2, same Flyway scripts
+#   ... -Dspring-boot.run.profiles=dev       edit src/main/resources/sql/*.ftl without a restart
+#
+# Try it: .support/http-client/creed-resource-jdbc.http
+server:
+  port: ${CREED_JDBC_PORT:18114}
+  servlet:
+    context-path: /api/jdbc
+
+spring:
+  application:
+    name: creed-resource-jdbc
+  # Jackson 3 (Boot 4) turned FAIL_ON_NULL_FOR_PRIMITIVES on; keep the Jackson 2 defaults like every module.
+  jackson:
+    use-jackson2-defaults: true
+  mvc:
+    problemdetails:
+      enabled: true        # 400 / 404 as application/problem+json, validation errors included
+
+  # PostgreSQL on the creed-artifactory-db container. Create the database once:
+  #   docker exec creed-artifactory-db createdb -U artifactory creed_jdbc
+  datasource:
+    url: "${CREED_JDBC_DB_URL:jdbc:postgresql://127.0.0.1:5432/creed_jdbc}"
+    username: "${CREED_JDBC_DB_USER:artifactory}"
+    password: "${CREED_JDBC_DB_PASSWORD:artifactory_pw}"
+    hikari:
+      pool-name: creed-jdbc-pool
+      maximum-pool-size: 5
+      connection-timeout: 5000
+      # every pooled connection is read-only. On PostgreSQL that is enforced inside a transaction (the services are
+      # @Transactional(readOnly = true) -> BEGIN READ ONLY); the real guarantee is a database user with SELECT only
+      # (HANDOFF.md). Flyway needs to write, so it gets its own connection (spring.flyway.url below).
+      read-only: true
+  jdbc:
+    template:
+      # every statement: a runaway query is cancelled, a forgotten LIMIT cannot stream a whole table
+      query-timeout: ${CREED_JDBC_QUERY_TIMEOUT:10s}
+      max-rows: 1000
+      fetch-size: 200
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    # set => Flyway opens its own DataSource with these, outside the read-only pool
+    url: ${spring.datasource.url}
+    user: ${spring.datasource.username}
+    password: ${spring.datasource.password}
+
+creed:
+  jdbc:
+    sql:
+      location: classpath:/sql/
+      # unset = a template is parsed once and cached; the dev profile checks the file on every render
+
+logging:
+  level:
+    # DEBUG = every rendered statement with its parameter NAMES; TRACE adds the values
+    com.creed.resource.jdbc.sql: ${CREED_JDBC_SQL_LOG:INFO}

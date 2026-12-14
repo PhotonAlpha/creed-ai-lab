@@ -1,0 +1,12 @@
+# Edit a template and send the request again - no restart, no rebuild: templates are read from the source tree
+# (run from the repo root, see application.yml) and checked for changes on every render. The startup lint still
+# covers them; a template edited AFTER startup is checked by SqlTemplateLintTest only.
+creed:
+  jdbc:
+    sql:
+      location: "file:${user.dir}/creed-resource/creed-resource-jdbc/src/main/resources/sql/"
+      template-update-delay: 0s
+
+logging:
+  level:
+    com.creed.resource.jdbc.sql: DEBUG

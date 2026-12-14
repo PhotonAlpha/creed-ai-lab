@@ -1,0 +1,40 @@
+# creed-resource-jdbc - read-only queries over JDBC, the SQL in FreeMarker templates
+# (creed-resource/creed-resource-jdbc/src/main/resources/sql/). Plain HTTP on 18114, context path /api/jdbc.
+#
+#   mvn -pl creed-resource/creed-resource-jdbc spring-boot:run -Dspring-boot.run.workingDirectory="$PWD" \
+#       -Dspring-boot.run.profiles=dev          # PostgreSQL creed_jdbc; edit a .ftl, send again, no restart
+#   ... -Dspring-boot.run.profiles=h2,dev       # no Docker
+#
+# The rendered SQL of every request is logged at DEBUG (profile dev): template name, parameter names, the statement.
+
+@base = http://localhost:18114/api/jdbc
+
+### 1. first page: 20 orders, sort=created ascending by default
+GET {{base}}/orders
+
+### 2. filters combine; each one present adds its condition to <@where>
+GET {{base}}/orders?status=PAID&from=2026-12-01T00:00:00Z&minAmount=500
+
+### 3. IN list: ids=1,2,3 or ids=1&ids=2 -> o.id IN (:ids), expanded to one placeholder per value
+GET {{base}}/orders?ids=3,1,2&sort=id
+
+### 4. sort + page: <@orderBy> maps the key to the template's own column
+GET {{base}}/orders?sort=amount&direction=desc&page=1&size=5
+
+### 5. % and _ in the search text match literally (SqlLike): only "100% Natural Ltd"
+GET {{base}}/orders?customer=100%25
+
+### 6. injection text is only a value -> total 0
+GET {{base}}/orders?customer=' OR 1=1 --
+
+### 7. 400 naming the parameter: sort is whitelisted before any SQL
+GET {{base}}/orders?sort=o.id;DROP TABLE orders
+
+### 8. one order with its customer; /orders/999 -> 404
+GET {{base}}/orders/9
+
+### 9. totals per status
+GET {{base}}/reports/order-stats
+
+### 10. per customer tier, without cancelled orders, December only
+GET {{base}}/reports/order-stats?groupBy=TIER&excludeCancelled=true&from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z
