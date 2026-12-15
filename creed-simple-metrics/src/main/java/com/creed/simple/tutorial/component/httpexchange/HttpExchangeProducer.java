@@ -50,7 +50,7 @@ import java.util.stream.Collectors;
  * </table>
  *
  * <p>Headers are better not declared per method at all: the proxy is invoked inside
- * {@link HttpExchangeContext}, so an interceptor on the RestClient behind the proxy can read the
+ * {@link HttpExchangeContext}, so a request-values processor on the proxy factory can read the
  * Exchange and add headers to every method in one place.
  * {@code @RequestHeader Map} binding remains for the occasional method that needs its own.
  */
@@ -112,7 +112,7 @@ public class HttpExchangeProducer extends DefaultProducer {
         // ---- 3. invoke the @HttpExchange proxy -------------------------------------------
         log.info("[httpexchange][{}] invoking {}.{}", endpoint.getMethodName(),
                 endpoint.getBeanName(), method.getName());
-        // The Exchange is visible to ArtisanHeaders (the header policy interceptor) for the duration of the call
+        // The Exchange is visible to ArtisanHeaders (the header policy processor) for the duration of the call
         Object result = HttpExchangeContext.callWith(exchange, () -> method.invoke(client, args));
 
         // Unwrap ResponseEntity so templates and downstream steps see the payload, not the envelope

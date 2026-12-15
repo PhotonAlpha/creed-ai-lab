@@ -817,7 +817,7 @@ paths:
 
         The mock logs the headers it receives. `X-Client-Id` is declared on the
         interface; `X-Trace-Id` and `X-Channel` are added to every call by
-        `ArtisanHeaders`, an interceptor on the RestClient behind the proxy.
+        `ArtisanHeaders`, a request-values processor on the proxy factory.
       operationId: mockArtisanList
       parameters:
         - name: scope
@@ -924,7 +924,7 @@ components:
 
   # Headers every ArtisanClient call carries without any method declaring them:
   # X-Client-Id from @HttpExchange(headers = ...) on the interface, the other two
-  # from ArtisanHeaders (an interceptor on the RestClient behind the proxy).
+  # from ArtisanHeaders (a request-values processor on the proxy factory).
   parameters:
     XClientId:
       name: X-Client-Id

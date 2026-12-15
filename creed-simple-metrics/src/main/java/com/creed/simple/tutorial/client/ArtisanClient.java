@@ -26,8 +26,9 @@ import java.util.Map;
  *
  * <p><b>Headers are not declared per method.</b> Whatever is set at the type level below is sent
  * by every method; per-request values (trace id, channel) are added for every method in one place
- * by {@link ArtisanHeaders}, an interceptor on the client's RestClient. So no method carries an
- * {@code @RequestHeader} parameter, and adding a method needs no header plumbing at all.
+ * by {@link ArtisanHeaders}, a processor on the proxy factory. So no method carries an
+ * {@code @RequestHeader} parameter, and adding a method needs no header plumbing at all. The caller's
+ * Bearer token is relayed only where a method opts in with {@link RelayBearerToken}.
  *
  * <p>The {@code ${...}} placeholders resolve because {@code HttpServiceClientConfig} wires Spring's
  * embedded value resolver into the proxy factory; both {@code url} and {@code headers} support them.
@@ -38,7 +39,8 @@ import java.util.Map;
               headers = "X-Client-Id=${spring.application.name}")
 public interface ArtisanClient {
 
-    /** All accounts of a user; used by API-7 {@code /accounts}. */
+    /** All accounts of a user; used by API-7 {@code /accounts}. Sends on the caller's Bearer token. */
+    @RelayBearerToken
     @PostExchange("list")
     ResponseEntity<List<MyAccountDetailsVO>> listUser(@RequestBody String userJson,
                                                       @RequestParam Map<String, String> params);

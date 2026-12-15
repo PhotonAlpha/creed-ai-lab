@@ -265,6 +265,7 @@ creed:
       - X-Request-Id
       - X-Correlation-Id
       - X-Channel         # tutorial ArtisanHeaders reads it
+      - Authorization     # ArtisanHeaders relays the Bearer token for listUser (Camel still drops it: inbound-denied)
     response:
       - Cache-Control     # 以下 6 个 = creed.camel.rest.headers.outbound-allowed
       - Content-Disposition

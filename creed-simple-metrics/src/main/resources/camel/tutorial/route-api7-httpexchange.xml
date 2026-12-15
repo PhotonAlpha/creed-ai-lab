@@ -49,7 +49,7 @@
 
           Note what the routes do NOT do: set any outbound HTTP header. X-Client-Id is
           declared once on the interface, X-Trace-Id and X-Channel are added for every
-          method by ArtisanHeaders (an interceptor on the RestClient behind the proxy),
+          method by ArtisanHeaders (a processor on the proxy factory; Authorization for listUser only),
           and every request and response is printed by Logbook. The orderId / userName
           headers below are read by the templates, not sent.
 

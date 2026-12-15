@@ -20,6 +20,12 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Current state
 
+- 2026-12-15: **API-7's `listUser` relays the inbound Bearer token** (asked for: via the servlet request, listUser
+  only). `ArtisanHeaders` is a `HttpRequestValues.Processor` on the proxy factory again (was a RestClient interceptor
+  from the Framework 6.2 days); it relays `Authorization` from `RequestContextHolder` (Boot's `RequestContextFilter`
+  covers the Camel servlet too), `Bearer` only, for methods marked `@RelayBearerToken` (= `listUser`). Not from the
+  Exchange: `inbound-denied` keeps it out (echo protection). Request thread only - a pool-thread call sends no token.
+  `Authorization` added to the optional `creed.header-whitelist.request` list. `ArtisanHeadersTest`. Not run live yet.
 - 2026-12-09: **Brave actually runs now; `creed-common-metrics` removed** (asked for: `asyncRequestBody` logged no
   traceId). Root cause: Boot 4 keeps `BraveAutoConfiguration` in `spring-boot-micrometer-tracing-brave`, which was
   missing - with only the bridge the tracer was noop, `TracingConfig` / `MyMDCScopeDecorator` did nothing and the MDC

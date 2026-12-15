@@ -22,8 +22,8 @@ import org.zalando.logbook.httpclient5.LogbookHttpExecHandler;
  * <ul>
  *   <li>{@code embeddedValueResolver} - makes {@code ${...}} in {@code @HttpExchange} url and
  *       headers resolve against the environment; without it they are taken literally;</li>
- *   <li>{@link ArtisanHeaders} - the per-request header policy, an interceptor on this client's own
- *       RestClient;</li>
+ *   <li>{@link ArtisanHeaders} - the per-request header policy, a {@code HttpRequestValues.Processor}
+ *       on this proxy factory (sees the interface method, so a header can be scoped to one);</li>
  *   <li>the HttpClient underneath - the module's shared mTLS pool ({@code clusterPool}), because the
  *       mock it calls is this very server on HTTPS, plus the same {@link LogbookHttpExecHandler} the
  *       camel-http component and the cookie-relay client use, so every outbound call is audited the
@@ -49,7 +49,6 @@ public class HttpServiceClientConfig {
                 .build();
         return RestClient.builder()
                 .requestFactory(new HttpComponentsClientHttpRequestFactory(httpClient))
-                .requestInterceptor(new ArtisanHeaders())
                 .observationRegistry(observationRegistry)
                 .build();
     }
@@ -63,6 +62,7 @@ public class HttpServiceClientConfig {
         return HttpServiceProxyFactory
                 .builderFor(RestClientAdapter.create(artisanRestClient))
                 .embeddedValueResolver(new EmbeddedValueResolver(beanFactory))
+                .httpRequestValuesProcessor(new ArtisanHeaders())
                 .build()
                 .createClient(ArtisanClient.class);
     }

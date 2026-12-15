@@ -6,7 +6,7 @@ import java.util.concurrent.Callable;
 
 /**
  * Exposes the Camel {@link Exchange} being processed to code that runs inside the
- * {@code @HttpExchange} proxy call, such as the {@code ArtisanHeaders} interceptor adding headers.
+ * {@code @HttpExchange} proxy call, such as the {@code ArtisanHeaders} processor adding headers.
  *
  * <p>Spring's HTTP interface machinery knows nothing about Camel: it only sees the method and its
  * arguments. Passing the Exchange through a method parameter would put it back on every

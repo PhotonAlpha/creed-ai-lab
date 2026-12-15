@@ -319,7 +319,12 @@ the importer, so it only ADDS keys), own pool `tutorialTaskPool`, own docs `docs
 `tutorial/openapi.yaml` (springdoc cannot see REST DSL) filtered into groups by `x-groups`, served at
 `/openapi/<g>.yaml` and in Swagger UI.
 - **Servlet REST binding ignores multipart** → API-8's `multipartAttachmentProcessor` step (see HANDOFF).
-- **`HttpRequestValues.Processor` is Framework 7** → `ArtisanHeaders` is a RestClient interceptor here.
+- **`ArtisanHeaders` is a `HttpRequestValues.Processor`** on the proxy factory (2026-12-15; a RestClient interceptor
+  while on Framework 6.2): it sees the interface `Method`, so per-method headers need no URL matching.
+- **Bearer relay: `@RelayBearerToken` methods only (`listUser`), from the servlet request, not the Exchange**
+  (`ArtisanHeaders.inboundBearer`, `RequestContextHolder`):
+  `inbound-denied` strips `Authorization` from the Exchange on purpose (echo). Request thread only - a pool-thread call
+  sends no token; keep `Authorization` in `creed.header-whitelist.request` (the holder sees the filtered request).
 - Trace: the module's local-baggage trace id, not the original's camel-observation/W3C one — the mock
   sees a new trace id (by design); pool threads keep it via the TaskDecorator.
 - Parity check method worth reusing: run the original jar on another port and diff JSON field by field

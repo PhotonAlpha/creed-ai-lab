@@ -99,7 +99,8 @@ httpexchange:<beanName>/<methodName>
   - 常量头：写在接口的 `@HttpExchange(headers = ...)` 上，支持 `${}`，例如 `X-Client-Id`。
   - 每次请求不同的头：由 `ArtisanHeaders` 加，例如 `X-Trace-Id`、`X-Channel`。
   - 只有某个方法需要的头：写在那个方法的 `@RequestHeader Map` 上。
-- **`ArtisanHeaders` 怎么拿到 Exchange：** `HttpExchangeProducer` 在调用代理期间把当前 Exchange 放进 `HttpExchangeContext`（ThreadLocal）。RestClient 是同步的，调用和拦截器在同一线程。
+  - 用户的 `Authorization: Bearer …`：只给标了 `@RelayBearerToken` 的方法（目前只有 `listUser`），`ArtisanHeaders` 从入站的 `HttpServletRequest` 透传（`RequestContextHolder`），不是从 Exchange——`creed.camel.rest.headers.inbound-denied` 不让它进 Exchange，免得被 REST 绑定回显到响应里。只在 Tomcat 请求线程上有效（API-7 全程同步）；池线程上拿不到，不发 token。只转 `Bearer`，不转 Basic。
+- **`ArtisanHeaders` 怎么拿到 Exchange：** `HttpExchangeProducer` 在调用代理期间把当前 Exchange 放进 `HttpExchangeContext`（ThreadLocal）。代理调用是同步的，`ArtisanHeaders`（代理工厂上的 `HttpRequestValues.Processor`）和调用在同一线程。
 - **组件的三个坑**（都真实踩过）：
   1. 要从**接口**上找方法。代理类上的方法不带参数注解，所有参数都会绑成 null。
   2. 必须开 `-parameters`，根 pom 已开。
@@ -125,7 +126,7 @@ httpexchange:<beanName>/<methodName>
 |---|---|---|
 | `camel-platform-http`（挂在 DispatcherServlet）| Camel servlet，路径前缀 `/camel` | 一个 CamelContext 只能有一个 `<restConfiguration>`，本模块用的是 servlet |
 | platform-http 绑定请求时就把 multipart 转成附件 | 路由里加了一步 `multipartAttachmentProcessor` | Camel servlet 的 REST 消费者固定使用 `ServletRestHttpBinding`，**不处理 multipart**；`camel.component.servlet.attachment-multipart-binding` 只对普通 `servlet:` 端点生效。实测确认过 |
-| `ArtisanHeaders` 是 `HttpRequestValues.Processor` | RestClient 的 `ClientHttpRequestInterceptor` | 这个接口是 Framework 7 才有的，6.2 没有。专属的 RestClient 本来就只服务 `ArtisanClient`，效果相同 |
+| `ArtisanHeaders` 是 `HttpRequestValues.Processor` | 同样是 `HttpRequestValues.Processor` | 在 6.2 上时曾退成 RestClient 拦截器（6.2 没有这个类型）；升级到 Framework 7 后改回。它能拿到接口方法，`@RelayBearerToken` 靠这一点只给 `listUser` 带 token |
 | Jackson 3（`JsonMapper`）| Jackson 2（`ObjectMapper`）| Boot 3.5 |
 | `http://` + `stripScheme(url)` | 保留 URL 原样的 scheme | 本模块只有 HTTPS 监听；`CamelConfig` 的 http 组件同时注册了 `http`/`https` 两个名字 |
 | ArtisanClient 的 RestClient 走 Boot 自动装配 | 复用模块的 mTLS 池 `clusterPool`，加 Logbook exec handler 和 ObservationRegistry | 被调用的 mock 就是本服务的 HTTPS 端口；出站审计与模块其他客户端保持一致 |
