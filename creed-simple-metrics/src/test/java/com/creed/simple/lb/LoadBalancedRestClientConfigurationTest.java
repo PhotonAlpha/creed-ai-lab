@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.boot.ssl.NoSuchSslBundleException;
 import org.springframework.boot.ssl.SslBundle;
@@ -39,7 +40,8 @@ class LoadBalancedRestClientConfigurationTest {
     private SslBundles sslBundles;
 
     /** No ClientTlsPolicy bean, as in every profile but sit: the pools fall back to ClientTlsPolicy.STRICT. */
-    private static final DefaultListableBeanFactory NO_TLS_PARTS = new DefaultListableBeanFactory();
+    private static final ObjectProvider<ClientTlsPolicy> NO_TLS_PARTS =
+            new DefaultListableBeanFactory().getBeanProvider(ClientTlsPolicy.class);
 
     private static PartnerProps propsWithBundle(String bundleName) {
         HttpPoolProperties business = HttpPoolProperties.of(40, 10, T, T, T, T);

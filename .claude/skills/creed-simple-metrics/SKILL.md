@@ -483,7 +483,8 @@ conventions and the `TomcatHttpsConfiguration` pattern (present here too).
 interface `SslBundle -> TlsSocketStrategy`; `STRICT` = the bundle's `createSslContext()` + `DefaultHostnameVerifier`;
 every policy builds through `ClientTlsPolicy.tlsStrategy(SSLContext, HostnameVerifier)` (host-verification policy
 `CLIENT`, so a relaxed verifier is not overruled by JSSE; pass hc5's verifier objects, not lambdas, or the SAN-mismatch
-message is lost). Callers use `ClientTlsPolicy.resolve(BeanFactory | ObjectProvider)` - the bean, absent = strict. Only
+message is lost). Callers use `ClientTlsPolicy.resolve(ObjectProvider)` (2026-12-16: the `BeanFactory` overload is gone - registrars pass
+`beanFactory.getBeanProvider(ClientTlsPolicy.class)`) - the bean, absent = strict. Only
 `SitRelaxedTlsConfiguration` (`@Profile("sit & !prod")`) registers one: bundle key managers + trust managers wrapped by
 `TrustSelfSignedStrategy` (`TrustStrategyTrustManager`: keeps the Creed CA truststore and key alias, unlike
 `SSLContexts.custom().loadTrustMaterial(strategy)`, which falls back to JVM cacerts) + `NoopHostnameVerifier`. It was

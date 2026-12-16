@@ -4,7 +4,6 @@ import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
 import org.apache.hc.client5.http.ssl.HostnameVerificationPolicy;
 import org.apache.hc.client5.http.ssl.HttpsSupport;
 import org.apache.hc.client5.http.ssl.TlsSocketStrategy;
-import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.ssl.SslBundle;
 
@@ -57,10 +56,5 @@ public interface ClientTlsPolicy {
     /** The registered policy (profile {@code sit}), else {@link #STRICT}. */
     static ClientTlsPolicy resolve(ObjectProvider<ClientTlsPolicy> policy) {
         return policy.getIfAvailable(() -> STRICT);
-    }
-
-    /** {@link #resolve(ObjectProvider)} from a {@link BeanFactory}. */
-    static ClientTlsPolicy resolve(BeanFactory beanFactory) {
-        return resolve(beanFactory.getBeanProvider(ClientTlsPolicy.class));
     }
 }

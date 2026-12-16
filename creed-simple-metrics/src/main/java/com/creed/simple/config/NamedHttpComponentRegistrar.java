@@ -119,7 +119,7 @@ public class NamedHttpComponentRegistrar
     private ManagedHttpClientPool createPool(String name, boolean named, HttpPoolProperties props) {
         return RestClientSuppliers.pool(beanFactory.getBean(SslBundles.class),
                 environment.getProperty(CLIENT_BUNDLE, CLIENT_BUNDLE_DEFAULT),
-                ClientTlsPolicy.resolve(beanFactory), props,
+                ClientTlsPolicy.resolve(beanFactory.getBeanProvider(ClientTlsPolicy.class)), props,
                 named ? PoolMetricNames.of(PoolMetricNames.CAMEL_HTTP, name) : PoolMetricNames.of(PoolMetricNames.CAMEL_HTTP));
     }
 

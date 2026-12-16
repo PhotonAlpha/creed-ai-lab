@@ -35,14 +35,14 @@ class ClientTlsPolicyTest {
 
     @Test
     void nothingRegisteredResolvesToStrict() {
-        assertThat(ClientTlsPolicy.resolve(new DefaultListableBeanFactory())).isSameAs(ClientTlsPolicy.STRICT);
+        assertThat(ClientTlsPolicy.resolve(new DefaultListableBeanFactory().getBeanProvider(ClientTlsPolicy.class))).isSameAs(ClientTlsPolicy.STRICT);
     }
 
     @Test
     void withoutSitNoPolicyIsRegistered() {
         runner.withPropertyValues("spring.profiles.active=primary").run(ctx -> {
             assertThat(ctx).doesNotHaveBean(ClientTlsPolicy.class);
-            assertThat(ClientTlsPolicy.resolve(ctx)).isSameAs(ClientTlsPolicy.STRICT);
+            assertThat(ClientTlsPolicy.resolve(ctx.getBeanProvider(ClientTlsPolicy.class))).isSameAs(ClientTlsPolicy.STRICT);
         });
     }
 
@@ -50,7 +50,7 @@ class ClientTlsPolicyTest {
     void sitRegistersOneRelaxedPolicy() {
         runner.withPropertyValues("spring.profiles.active=primary,sit").run(ctx -> {
             assertThat(ctx).hasSingleBean(ClientTlsPolicy.class);
-            assertThat(ClientTlsPolicy.resolve(ctx)).isSameAs(ctx.getBean(ClientTlsPolicy.class))
+            assertThat(ClientTlsPolicy.resolve(ctx.getBeanProvider(ClientTlsPolicy.class))).isSameAs(ctx.getBean(ClientTlsPolicy.class))
                     .isNotSameAs(ClientTlsPolicy.STRICT);
         });
     }
@@ -58,7 +58,7 @@ class ClientTlsPolicyTest {
     @Test
     void sitTogetherWithProdStaysStrict() {
         runner.withPropertyValues("spring.profiles.active=sit,prod").run(ctx ->
-                assertThat(ClientTlsPolicy.resolve(ctx)).isSameAs(ClientTlsPolicy.STRICT));
+                assertThat(ClientTlsPolicy.resolve(ctx.getBeanProvider(ClientTlsPolicy.class))).isSameAs(ClientTlsPolicy.STRICT));
     }
 
     @Test
@@ -66,7 +66,7 @@ class ClientTlsPolicyTest {
         ClientTlsPolicy custom = bundle -> null;
         new ApplicationContextRunner()
                 .withBean(ClientTlsPolicy.class, () -> custom)
-                .run(ctx -> assertThat(ClientTlsPolicy.resolve(ctx)).isSameAs(custom));
+                .run(ctx -> assertThat(ClientTlsPolicy.resolve(ctx.getBeanProvider(ClientTlsPolicy.class))).isSameAs(custom));
     }
 
     @Test

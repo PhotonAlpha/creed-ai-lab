@@ -62,12 +62,16 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 - 2026-11-30: **Outbound TLS is strict unless profile `sit`, one replaceable `ClientTlsPolicy`** (asked for; it was
   three separately pluggable parts for a few hours, merged back). Every pool (`clusterPool`, `healthCheckPool`,
   `creed.partner.rest-clients.*`, every camel-http pool) builds its TLS strategy from
-  `ClientTlsPolicy.resolve(BeanFactory | ObjectProvider)`: the registered `ClientTlsPolicy` bean, else `STRICT` (the
+  `ClientTlsPolicy.resolve(ObjectProvider)`: the registered `ClientTlsPolicy` bean, else `STRICT` (the
   bundle's own `createSslContext()` + `DefaultHostnameVerifier`). `SitRelaxedTlsConfiguration`,
   `@Profile("sit & !prod")`, registers the only bean, `sitRelaxedTlsPolicy`: bundle key managers + trust managers
   wrapped by `TrustSelfSignedStrategy` (`TrustStrategyTrustManager`) + `NoopHostnameVerifier`, WARN at startup.
   **SIT vs the old hard-coded context**: chains longer than one certificate are checked against the bundle's truststore
-  (Creed CA), not the JVM cacerts, and the key alias is honoured. `ClientTlsPolicyTest` (8). Not run with `sit`.
+  (Creed CA), not the JVM cacerts, and the key alias must exist (it does not pin the client certificate: Spring's alias
+  key manager forces it only server-side). `ClientTlsPolicyTest` (8). Not run with `sit`.
+  - 2026-12-16: a second, hc5-`SSLContexts` policy (`sitRelaxedTlsPolicy2`) was compared by real handshakes and left
+    commented out: identical for self-signed / mutually-imported JKS, but JVM cacerts fallback, no alias check, and an
+    unset key password breaks it. `ClientTlsPolicy.resolve(BeanFactory)` removed; `resolve(ObjectProvider)` only.
 - 2026-11-29: **Circuit breaker on every camel-http component** — `CircuitBreakerExecHandler` before RETRY, one
   resilience4j breaker per component x cluster (`<component>-<service-id>`, e.g. `http-catalog-resource`), failure =
   exception or 5xx, open = `CallNotPermittedException` before anything is sent (route answers 500 like any connection
