@@ -14,7 +14,7 @@ HttpProducer.executeMethod → httpClient.executeOpen(target=catalog-resource)
         ▼  InternalHttpClient 在 exec chain 之前调用
 HttpRoutePlanner.determineRoute(target, request, context)      ← 本方案唯一的切入点（三参重载）
         │
-        ├─ 不是注册的 service-id（忽略大小写）→ 拒绝（HttpException 写明主机名，fail closed，不走 DNS）
+        ├─ 不是注册的 service-id（精确匹配，区分大小写）→ DefaultRoutePlanner 直连（DNS）
         │
         └─ 是逻辑服务名 → LoadBalancerClient.choose("catalog-resource", RequestDataContext(出站请求))
                               │（per-service 子上下文里的 supplier 链）
@@ -45,9 +45,9 @@ org.springframework.cloud.client.discovery.DiscoveryClient          （接口）
 ```
 
 在本方案里 `DiscoveryClient` 只干一件事：`getServices()` 判定“target host 是不是逻辑服务名”。
-是 → 走 LB；不是 → 一律拒绝，异常里写明主机名（2026-12-03 起；之前是直接走 DNS，拼错或被注入的主机名
-会带着网关的 mTLS 客户端证书连出去）。不设直连白名单：未知主机就是配置错误，日志一眼可见；真要调外部
-地址，把它也注册进 simple 注册表。
+是 → 走 LB；不是 → 交给 `DefaultRoutePlanner` 直连，按 DNS 解析（2026-12-17 定下；12-03 到 12-04 之间曾
+一律拒绝）。匹配是 `getServices().contains(host)`，区分大小写。接受的代价：拼错或被注入的主机名不会报错，
+若能解析，就带着网关的 mTLS 客户端证书连过去。
 `SimpleDiscoveryClient.getServices()` 只是复制内存 map 的 key，每请求调用无成本，因此不做缓存；换成
 Eureka/Consul 时 `getServices()` 可能打远端，那时再改成本地缓存的服务名集合。
 
@@ -83,7 +83,7 @@ producer 线程里 block 是安全的。多个服务的“区分”靠子上下�
 ```
 org.apache.hc.client5.http.routing.HttpRoutePlanner                 （HttpClient 5 SPI）
   └─ DefaultRoutePlanner（缺省实现；SystemDefaultRoutePlanner 额外处理 JVM 代理属性）
-  └─ LoadBalancerRoutePlanner（本模块实现，非服务名直接拒绝，不 fallback 给 DefaultRoutePlanner）
+  └─ LoadBalancerRoutePlanner（本模块实现，非服务名 fallback 给 DefaultRoutePlanner 直连）
 ```
 
 调用时机：`InternalHttpClient` 在**整个 exec chain（重试/重定向/协议层）之前**调用
@@ -175,11 +175,15 @@ planner 覆写三参 `determineRoute` 后补上了 ②④；①③⑤⑥ 仍然�
 4. **hint 属性静默失效**。`RequestDataContext` 的 hint 恒为 `default`，`HintBasedServiceInstanceListSupplier`
    与 `X-SC-LB-Hint` 头在这条路上不起作用。不报错、不打日志——要用得先给 planner 注入
    `ReactiveLoadBalancer.Factory` 去读 `getProperties(serviceId).getHint()`。
-5. **scheme 判定来源不同**。interceptor 以注册实例的 scheme 为准并重写整条请求；planner 用解析后的
-   scheme 决定是否 layer TLS（`new HttpRoute(resolved, null, secure)`），但请求 URI 的 scheme 仍是
-   端点上写的那个。**结论：接受**——与 Spring Cloud LB 一致（`LoadBalancerUriTools.reconstructURI`
-   以实例的 scheme 为准，注册成 `http://` 就明文），注册表即事实来源；不在 planner 里拒绝降级，
-   以免 camel-http 与 RestClient 两条路径行为不一。
+5. **scheme 规则与 interceptor 相同，只升不降**（2026-12-16 起）。interceptor 经
+   `LoadBalancerUriTools.reconstructURI` 重写整条请求；planner 用同一规则（`LoadBalancerRoutePlanner.scheme`）
+   算出 scheme，再决定是否 layer TLS（`new HttpRoute(resolved, null, "https".equals(scheme))`），请求 URI
+   的 scheme 仍是端点上写的那个。规则：实例自己的 `getScheme()` 优先（`DefaultServiceInstance` 恒为
+   null，所以 `SimpleDiscoveryClient` 的实例从不走这条）；否则用端点的 scheme，实例 `secure` 时 http→https，
+   **永不降级**。所以注册表 `uri: http://…` + 端点 `https://…` 会对明文端口做 TLS 握手而失败，两条路径一致。
+   此前这里写的是"实例 scheme 为准、注册成 http 就明文、与 Spring Cloud LB 一致"——实测（commons 5.1.0，
+   真实 `@LoadBalanced` RestClient 调纯 HTTP 服务）RestClient 坚持 https，只有 planner 降级，已改。
+   下游确实只开 http 时，端点写 `http://`。
 6. **代理与 hc5 路由特性被绕过**。LB 分支自己 `new HttpRoute(...)`，没走
    `DefaultRoutePlanner.determineProxy()`，所以 `RequestConfig.setProxy(...)`、本地绑定地址、隧道
    对 LB 流量**静默失效**，只有非 LB 的 fallback 分支还有。将来要经正向代理出网时，这是个"只有一半

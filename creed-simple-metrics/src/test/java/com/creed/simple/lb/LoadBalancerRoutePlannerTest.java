@@ -2,7 +2,6 @@ package com.creed.simple.lb;
 
 import org.apache.hc.client5.http.HttpRoute;
 import org.apache.hc.client5.http.protocol.HttpClientContext;
-import org.apache.hc.core5.http.HttpException;
 import org.apache.hc.core5.http.HttpHost;
 import org.apache.hc.core5.http.message.BasicClassicHttpRequest;
 import org.junit.jupiter.api.Test;
@@ -32,8 +31,8 @@ import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link LoadBalancerRoutePlanner}: the service-id → LoadBalancer resolution path, the
- * refusal of any host that is not a registered service-id (no DNS fall-through), case-insensitive
- * service-id matching, the "no alive instance" failure, the TLS-layering of the resolved route (the
+ * direct (DNS) route for any host that is not a registered service-id, exact (case-sensitive) service-id
+ * matching, the "no alive instance" failure, the TLS-layering of the resolved route (the
  * {@code secure} flag that plain {@code HttpRoute(HttpHost)} would default to false) following the instance,
  * and the {@link RequestDataContext} the three-arg overload hands to
  * {@code choose(...)}.
@@ -62,26 +61,27 @@ class LoadBalancerRoutePlannerTest {
     }
 
     @Test
-    void unknownHostIsRefusedInsteadOfGoingToDns() {
+    void unknownHostFallsThroughToADirectRoute() throws Exception {
         when(discoveryClient.getServices()).thenReturn(List.of("catalog-resource"));
-        // a typo'd service-id: must not be resolved through DNS and connected with the mTLS client cert
+        // not a service-id (here a typo): DefaultRoutePlanner's route to the name itself, DNS-resolved on connect
         HttpHost target = new HttpHost("https", "catalog-resorce", -1);
 
-        assertThatThrownBy(() -> planner.determineRoute(target, HttpClientContext.create()))
-                .isInstanceOf(HttpException.class)
-                .hasMessageContaining("catalog-resorce")
-                .hasMessageContaining("not a registered service-id");
+        HttpRoute route = planner.determineRoute(target, HttpClientContext.create());
+
+        assertThat(route.getTargetHost()).isEqualTo(new HttpHost("https", "catalog-resorce", 443));
+        assertThat(route.isSecure()).isTrue();
         verifyNoInteractions(loadBalancer);
     }
 
     @Test
-    void serviceIdIsMatchedCaseInsensitivelyAndChosenByItsRegistrySpelling() throws Exception {
+    void serviceIdIsMatchedExactlySoADifferentCaseGoesDirect() throws Exception {
         when(discoveryClient.getServices()).thenReturn(List.of("catalog-resource"));
-        when(loadBalancer.choose("catalog-resource")).thenReturn(instance(true));
 
-        HttpRoute route = planner.determineRoute(new HttpHost("https", "Catalog-Resource", -1), null);
+        HttpRoute route = planner.determineRoute(new HttpHost("https", "Catalog-Resource", -1),
+                HttpClientContext.create());
 
-        assertThat(route.getTargetHost()).isEqualTo(new HttpHost("https", "localhost", 8081));
+        assertThat(route.getTargetHost().getHostName()).isEqualTo("Catalog-Resource");
+        verifyNoInteractions(loadBalancer);
     }
 
     @Test
@@ -98,16 +98,46 @@ class LoadBalancerRoutePlannerTest {
     }
 
     @Test
-    void insecureInstanceResolvesToAPlainHttpRoute() throws Exception {
+    void httpsEndpointOnAnInsecureInstanceStaysTls() throws Exception {
         when(discoveryClient.getServices()).thenReturn(List.of("catalog-resource"));
         when(loadBalancer.choose("catalog-resource")).thenReturn(instance(false));
-        // the instance's scheme wins, as in Spring Cloud LB's LoadBalancerUriTools.reconstructURI
+        // never downgraded, as in Spring Cloud LB's LoadBalancerUriTools.reconstructURI (registry uri: http://...)
         HttpHost target = new HttpHost("https", "catalog-resource", -1);
 
         HttpRoute route = planner.determineRoute(target, null);
 
+        assertThat(route.getTargetHost()).isEqualTo(new HttpHost("https", "localhost", 8081));
+        assertThat(route.isSecure()).isTrue();
+    }
+
+    @Test
+    void httpEndpointOnAnInsecureInstanceStaysPlain() throws Exception {
+        when(discoveryClient.getServices()).thenReturn(List.of("catalog-resource"));
+        when(loadBalancer.choose("catalog-resource")).thenReturn(instance(false));
+
+        HttpRoute route = planner.determineRoute(new HttpHost("http", "catalog-resource", -1), null);
+
         assertThat(route.getTargetHost()).isEqualTo(new HttpHost("http", "localhost", 8081));
         assertThat(route.isSecure()).isFalse();
+    }
+
+    /** Same table as LoadBalancerUriTools: an instance with its own scheme wins; otherwise upgrade-only. */
+    @Test
+    void schemeMatchesLoadBalancerUriTools() {
+        ServiceInstance plain = instance(false);
+        ServiceInstance secure = instance(true);
+        ServiceInstance ownScheme = new DefaultServiceInstance("c", "catalog-resource", "localhost", 8081, false) {
+            @Override
+            public String getScheme() {
+                return "http";
+            }
+        };
+        assertThat(LoadBalancerRoutePlanner.scheme(plain, "https")).isEqualTo("https");
+        assertThat(LoadBalancerRoutePlanner.scheme(plain, "http")).isEqualTo("http");
+        assertThat(LoadBalancerRoutePlanner.scheme(secure, "http")).isEqualTo("https");
+        assertThat(LoadBalancerRoutePlanner.scheme(secure, "https")).isEqualTo("https");
+        assertThat(LoadBalancerRoutePlanner.scheme(plain, null)).isEqualTo("http");
+        assertThat(LoadBalancerRoutePlanner.scheme(ownScheme, "https")).isEqualTo("http");
     }
 
     @Test

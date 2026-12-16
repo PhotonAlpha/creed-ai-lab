@@ -34,13 +34,17 @@ gotcha writeup (including the three schema/attribute-name traps under Camel 4's 
   (redirects/vhost routing/`server.address` all see the service-id). Full design plus the side-by-side
   comparison and risk list: `docs/camel-http-loadbalancer.md` → 「与 `LoadBalancerInterceptor` 的区别与风险」.
   **Design rules of the planner** (don't regress them):
-  - **Fail closed on unknown hosts.** A host that is not a registry service-id (matched case-insensitively) is refused
-    — no allowlist, deliberately (the user found one confusing): an unknown host is a config error, and the exception
-    names it. External targets get registered as service-ids. Never fall back to DNS: a typo'd/removed service-id or an
-    injected `CamelHttpUri` would connect to whatever the name resolves to *with the gateway's mTLS client cert*.
-  - **TLS follows the instance, not the endpoint URI** — Spring Cloud LB's rule too (`LoadBalancerUriTools.reconstructURI`:
-    the instance's scheme wins). A registry `uri: http://…` sends an `https://` endpoint in plaintext, by design: the
-    registry is the source of truth. Don't add a downgrade refusal — it would make camel-http differ from RestClient.
+  - **Unknown hosts fall through to a direct route** (`DefaultRoutePlanner`, DNS) - decided 2026-12-17 (asked for),
+    replacing the 12-03 "fail closed" rule. Service-id match is exact (`getServices().contains`, case-sensitive). Accepted
+    cost: a typo'd/removed service-id or an injected `CamelHttpUri` is not reported - it connects to whatever the name
+    resolves to *with the gateway's mTLS client cert*. Don't reintroduce the refusal or case-insensitive matching
+    (`registeredServiceId` was removed) without asking.
+  - **Scheme = `LoadBalancerUriTools.reconstructURI`'s rule, exactly** (`LoadBalancerRoutePlanner.scheme`, 2026-12-16,
+    asked for): the instance's `getScheme()` if set (never, for `DefaultServiceInstance` / `SimpleDiscoveryClient`), else
+    the endpoint's scheme, upgraded http→https for a secure instance, **never downgraded**. A registry `uri: http://…` +
+    an `https://` endpoint = TLS to a plain port = handshake failure, as on the `@LoadBalanced` RestClient. The old note
+    here ("the instance's scheme wins, like Spring Cloud LB") was wrong - measured against commons 5.1.0 with a real
+    call: RestClient kept https; only the planner downgraded. A plain-http downstream needs an `http://` endpoint.
   - **Never log the `ServiceInstance` itself** — its `toString()` includes metadata (payment's `stickyId`). DEBUG,
     `instanceId` only; lbAudit already logs the chosen instance per attempt.
   - `getServices()` per request is fine for `SimpleDiscoveryClient` (copy of an in-memory key set) — no cache; one would
@@ -104,7 +108,7 @@ sent, no Logbook line, no `http.client.request`. Switch: `creed.camel.http.circu
   fails). `CircuitBreakerMetricsTest` pins it. Only the `name` tag — `instances.*` breakers are created without extra tags
   and Prometheus rejects one meter name with two tag sets.
 - **"No alive instances" (`NoAvailableInstanceException`) bypasses it**: thrown by the route planner before the exec
-  chain; deliberate (docs §4). Same for the planner's unknown-host refusal.
+  chain; deliberate (docs §4).
 - Bulkhead: not built; when it comes it is per cluster only, same handler, `Bulkhead(CircuitBreaker(call))`, released on
   entity close. Doc: `docs/camel-http-circuit-breaker.md`.
 

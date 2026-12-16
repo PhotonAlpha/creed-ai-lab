@@ -35,11 +35,12 @@ import java.util.HashMap;
  * to the {@link DiscoveryClient} (the {@code SimpleDiscoveryClient} registry in {@code application.yml}),
  * the connection is routed to the instance picked by {@link LoadBalancerClient#choose} — which runs the
  * full per-service supplier chain from {@code PartnerLoadBalancerConfiguration} (discovery → logging
- * health check → caching), so only alive instances are round-robined. Host matching ignores case. Any other host
- * is <strong>refused</strong> with an {@link HttpException} naming it: an unknown host here is a configuration
- * error (a typo'd or removed service-id), and falling through to DNS would hide it — or, if the name happens to
- * resolve, connect to whatever it resolves to with this gateway's mTLS client certificate. An external target is
- * registered in the discovery registry like any other service.
+ * health check → caching), so only alive instances are round-robined. The match is exact ({@code contains}, so
+ * case-sensitive: {@code Catalog-Resource} is not {@code catalog-resource}). Any other host <strong>falls through
+ * to a direct route</strong> ({@code DefaultRoutePlanner}: DNS, proxy and local-address settings apply), so a real
+ * host name on the same camel-http component still works. The cost, accepted (2026-12-17): a typo'd or removed
+ * service-id is not reported here - it is resolved through DNS and, if the name resolves, connected to with this
+ * gateway's mTLS client certificate.
  *
  * <p><strong>Request-aware selection.</strong> {@code InternalHttpClient} calls the three-arg
  * {@link #determineRoute(HttpHost, HttpRequest, HttpContext)} overload, so the outgoing request — with
@@ -61,9 +62,11 @@ import java.util.HashMap;
  * <li>HttpClient's built-in retry re-executes on the same route; instance failover needs a Camel-level
  * redelivery, which re-enters this planner — but {@code choose()} is not told the failed instance, so it may
  * pick the same one again.</li>
- * <li>TLS follows the chosen instance, not the endpoint URI — the same rule as Spring Cloud LoadBalancer's
- * {@code LoadBalancerUriTools.reconstructURI} (the instance's scheme wins), so an {@code https://} endpoint routed to
- * an instance registered as {@code http://} goes out in plaintext. The registry is the source of truth.</li>
+ * <li>The scheme follows Spring Cloud LoadBalancer's {@code LoadBalancerUriTools.reconstructURI} exactly (see
+ * {@link #scheme}): the endpoint's scheme, upgraded {@code http -> https} for a secure instance, never downgraded - an
+ * {@code https://} endpoint routed to an instance registered as {@code http://} still goes out over TLS (and fails
+ * the handshake against a plain port) instead of sending in plaintext. Until 2026-12-16 this planner let the
+ * instance win and downgraded; measured against commons 5.1.0, the {@code @LoadBalanced} RestClient never did.</li>
  * <li>{@code DiscoveryClient.getServices()} is called per request: a copy of the keys of an in-memory map for the
  * simple registry. Cache it before pointing this at a remote registry (Eureka/Consul).</li>
  * <li>Route selection runs <em>before</em> the exec chain, so a refusal or {@link NoAvailableInstanceException}
@@ -104,8 +107,8 @@ public class LoadBalancerRoutePlanner implements HttpRoutePlanner {
             // every registered instance failed the health check (or none are registered)
             throw new NoAvailableInstanceException(serviceId);
         }
-        HttpHost resolved = new HttpHost(instance.isSecure() ? "https" : "http",
-                instance.getHost(), instance.getPort());
+        String scheme = scheme(instance, target.getSchemeName());
+        HttpHost resolved = new HttpHost(scheme, instance.getHost(), instance.getPort());
         // debug, and never the whole instance: its toString() carries the metadata — payment's stickyId, the
         // session-affinity value — and this runs per request (lbAudit already logs the chosen instance per attempt)
         if (log.isDebugEnabled()) {
@@ -113,20 +116,22 @@ public class LoadBalancerRoutePlanner implements HttpRoutePlanner {
         }
         // the secure flag decides whether TLS is layered on the connection — HttpRoute(HttpHost) alone
         // defaults it to false, which would send https traffic in plaintext
-        return new HttpRoute(resolved, null, instance.isSecure());
+        return new HttpRoute(resolved, null, "https".equalsIgnoreCase(scheme));
     }
 
     /**
-     * The registry's own spelling of {@code host}, matched case-insensitively (URI hosts are case-insensitive;
-     * {@code HttpHost} keeps the case it was given), or {@code null} if it is not registered.
+     * {@code LoadBalancerUriTools.doReconstructURI} + {@code computeScheme} (spring-cloud-commons 5.1.0), restricted to
+     * the http schemes hc5 routes: the instance's own {@code getScheme()} when it has one (a {@code DefaultServiceInstance}
+     * - every {@code SimpleDiscoveryClient} instance - has none, it always returns null); otherwise the endpoint's scheme,
+     * upgraded to {@code https} when the instance is secure. Never downgraded: {@code isSecure()} false does not turn an
+     * {@code https} endpoint into {@code http}.
      */
-    private String registeredServiceId(String host) {
-        for (String service : discoveryClient.getServices()) {
-            if (service.equalsIgnoreCase(host)) {
-                return service;
-            }
+    static String scheme(ServiceInstance instance, String requested) {
+        if (instance.getScheme() != null) {
+            return instance.getScheme();
         }
-        return null;
+        String original = requested != null ? requested : "http";
+        return instance.isSecure() && "http".equalsIgnoreCase(original) ? "https" : original;
     }
 
     /** Adapts the outgoing hc5 request into the {@link RequestData} shape the LB supplier chain reads. */

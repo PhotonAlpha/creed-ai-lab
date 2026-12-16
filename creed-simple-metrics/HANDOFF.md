@@ -20,6 +20,16 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
 
 ## Current state
 
+- 2026-12-16: **`LoadBalancerRoutePlanner` scheme = `LoadBalancerUriTools.reconstructURI`'s rule** (asked for): endpoint
+  scheme, http→https for a secure instance, never downgraded (was: instance wins, so an `https://` endpoint on an
+  `http://`-registered instance went out in plaintext). Verified first with the real auto-configuration + a
+  `@LoadBalanced` RestClient against a plain-HTTP server: it sent TLS (`https://127.0.0.1:<port>`), so the old "same as
+  Spring Cloud LB" note was wrong. `LoadBalancerRoutePlannerTest` (+2, 1 changed). Breaking for any route that relied on
+  the downgrade: give it an `http://` endpoint.
+- 2026-12-17: **unknown hosts fall through to DNS - kept, by decision** (asked for). `a490485` (2026-12-04) had restored
+  the `DefaultRoutePlanner` fall-through despite its title, leaving two tests red; they now pin it
+  (`unknownHostFallsThroughToADirectRoute`, `serviceIdIsMatchedExactlySoADifferentCaseGoesDirect`), and the unused
+  case-insensitive `registeredServiceId` is gone. `LoadBalancerRoutePlannerTest` 11/11.
 - 2026-12-15: **API-7's `listUser` relays the inbound Bearer token** (asked for: via the servlet request, listUser
   only). `ArtisanHeaders` is a `HttpRequestValues.Processor` on the proxy factory again (was a RestClient interceptor
   from the Framework 6.2 days); it relays `Authorization` from `RequestContextHolder` (Boot's `RequestContextFilter`
@@ -154,7 +164,8 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   `https://<service-id>/...` against one shared `SimpleDiscoveryClient` registry.
 - **`LoadBalancerRoutePlanner` fails closed** (2026-12-03): a camel-http host that is not a registry service-id is
   **refused** — no allowlist, no config: an unknown host is a configuration error and the `HttpException` names it. It
-  used to go to DNS with the mTLS client certificate. Host matching ignores case.
+  used to go to DNS with the mTLS client certificate. Host matching ignores case. **Superseded 2026-12-17: unknown hosts
+  go to DNS again, matching is exact** (see the 12-16 entry).
   TLS still follows the registered instance (as Spring Cloud LB does). No alive instance throws
   `NoAvailableInstanceException` (an `HttpException`; camel-http sees it wrapped in `ClientProtocolException`). The per-request
   `[LB-ROUTE]` line is DEBUG and logs `instanceId` only (the instance's `toString()` carried payment's `stickyId`).
@@ -264,9 +275,9 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   itself after Boot 3's `MetricsAutoConfiguration` (moved in Boot 4), sorts first and its
   `@ConditionalOnBean(MeterRegistry)` fails silently. `CircuitBreakerMetricsConfiguration` binds
   `TaggedCircuitBreakerMetrics` itself; `CircuitBreakerMetricsTest` pins both facts. A bulkhead needs the same.
-- **Every camel-http target host must be a registered service-id**: anything else fails with
-  `HttpException: Host '…' is not a registered service-id (spring.cloud.discovery.client.simple.instances)`. An external
-  target is registered under `spring.cloud.discovery.client.simple.instances` like the resource servers. Tests that point
+- **A camel-http target host that is not a registered service-id (exact match) goes direct, via DNS** (since
+  2026-12-17; 12-03..12-04 it was refused with an `HttpException`). A typo'd service-id is therefore not reported - it
+  fails, if at all, as a DNS / connect error. Tests that point
   camel-http at a local stub server use a `LoadBalancerRoutePlanner` subclass that returns `new HttpRoute(target)`
   (`CircuitBreakerExecHandlerTest.DirectPlanner`).
 - **The breaker never sees "No alive instances"** (`NoAvailableInstanceException`): the route planner throws it from `InternalHttpClient.doExecute`
