@@ -6,26 +6,13 @@
     <parent>
         <groupId>com.creed</groupId>
         <artifactId>spring-creed-auth-server</artifactId>
-        <version>1.0.0-SNAPSHOT</version>
+        <version>${revision}</version>
     </parent>
 
     <artifactId>creed-jasper-report</artifactId>
     <name>creed-jasper-report</name>
     <description>The approval-status listing again, this time laid out by JasperReports from a .jrxml</description>
 
-    <properties>
-        <!-- Last of the 6.x line: one jar, PDF exporter included, and it renders onto the same
-             OpenPDF (1.3.32) creed-report's Flying Saucer fork uses — so a difference between the
-             two PDFs is the LAYOUT ENGINE, never the PDF writer. JasperReports 7 splits the PDF
-             exporter into jasperreports-pdf and moves it to net.sf.jasperreports.pdf.*; nothing
-             here needs that yet. Not managed by spring-boot-dependencies, hence the version. -->
-        <jasperreports.version>6.21.3</jasperreports.version>
-        <!-- JasperReports compiles a report's expressions at runtime with the Eclipse compiler.
-             The 3.21.0 (2019) ecj its POM pins cannot read a modern JDK's class files, so a fill
-             fails with "Unsupported class file major version" on JDK 21+. Overriding it here is
-             the fix; see JasperReportService's javadoc. -->
-        <ecj.version>3.42.0</ecj.version>
-    </properties>
 
     <dependencies>
         <dependency>
@@ -36,7 +23,6 @@
         <dependency>
             <groupId>net.sf.jasperreports</groupId>
             <artifactId>jasperreports</artifactId>
-            <version>${jasperreports.version}</version>
             <exclusions>
                 <!-- Spring Boot ships spring-jcl, which owns the org.apache.commons.logging
                      package; keeping both puts the same classes on the classpath twice. -->
@@ -63,7 +49,12 @@
         <dependency>
             <groupId>org.eclipse.jdt</groupId>
             <artifactId>ecj</artifactId>
-            <version>${ecj.version}</version>
+            <!-- JasperReports compiles a report's expressions at runtime with the Eclipse compiler.
+                 The 3.21.0 (2019) ecj its POM pins cannot read a modern JDK's class files, so a fill
+                 fails with "Unsupported class file major version" on JDK 21+. Overriding it here is
+                 the fix; see JasperReportService's javadoc. Pinned here, not in the BOM: a BOM entry
+                 would also move migration-risk's transitive ecj (see creed-ai-lab-dependencies). -->
+            <version>3.42.0</version>
         </dependency>
 
         <dependency>

@@ -7,7 +7,7 @@
     <parent>
         <groupId>com.creed</groupId>
         <artifactId>creed-resource</artifactId>
-        <version>1.0.0-SNAPSHOT</version>
+        <version>${revision}</version>
     </parent>
 
     <artifactId>creed-resource-lb-health</artifactId>
@@ -17,10 +17,6 @@
         The app is both the client and its own 10 target instances (extra Tomcat connectors).
     </description>
 
-    <properties>
-        <!-- not in any BOM; 4.x is the Boot 4 / Jackson 3 line (as creed-simple-metrics, creed-resource-veracode) -->
-        <logbook.version>4.2.0</logbook.version>
-    </properties>
 
     <dependencies>
         <dependency>
@@ -51,17 +47,14 @@
         <dependency>
             <groupId>org.zalando</groupId>
             <artifactId>logbook-spring-boot-starter</artifactId>
-            <version>${logbook.version}</version>
         </dependency>
         <dependency>
             <groupId>org.zalando</groupId>
             <artifactId>logbook-spring</artifactId>
-            <version>${logbook.version}</version>
         </dependency>
         <dependency>
             <groupId>org.zalando</groupId>
             <artifactId>logbook-spring-webflux</artifactId>
-            <version>${logbook.version}</version>
         </dependency>
 
         <!-- Circuit breaker around the business RestTemplate (DownstreamCaller). The Spring Cloud starter keeps the

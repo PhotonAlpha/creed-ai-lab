@@ -7,21 +7,13 @@
     <parent>
         <groupId>com.creed</groupId>
         <artifactId>spring-creed-auth-server</artifactId>
-        <version>1.0.0-SNAPSHOT</version>
+        <version>${revision}</version>
     </parent>
 
     <artifactId>creed-report</artifactId>
     <name>creed-report</name>
     <description>Server inventory report (Thymeleaf + Bootstrap 5)</description>
 
-    <properties>
-        <webjars-bootstrap.version>5.3.3</webjars-bootstrap.version>
-        <webjars-bootstrap-icons.version>1.11.3</webjars-bootstrap-icons.version>
-        <webjars-locator.version>0.59</webjars-locator.version>
-        <openpdf-html.version>2.2.2</openpdf-html.version>
-        <poi.version>5.4.1</poi.version>
-        <flexmark.version>0.64.8</flexmark.version>
-    </properties>
 
     <dependencies>
         <dependency>
@@ -36,24 +28,20 @@
         <dependency>
             <groupId>org.webjars</groupId>
             <artifactId>bootstrap</artifactId>
-            <version>${webjars-bootstrap.version}</version>
         </dependency>
         <dependency>
             <groupId>org.webjars.npm</groupId>
             <artifactId>bootstrap-icons</artifactId>
-            <version>${webjars-bootstrap-icons.version}</version>
         </dependency>
         <dependency>
             <groupId>org.webjars</groupId>
             <artifactId>webjars-locator-core</artifactId>
-            <version>${webjars-locator.version}</version>
         </dependency>
         <!-- HTML -> PDF: LibrePDF's Flying Saucer fork rendering onto OpenPDF (org.openpdf.* packages).
              Used by PdfExportService to turn Thymeleaf-rendered XHTML into the /export/pdf download. -->
         <dependency>
             <groupId>com.github.librepdf</groupId>
             <artifactId>openpdf-html</artifactId>
-            <version>${openpdf-html.version}</version>
         </dependency>
         <!-- Excel (.xlsx) export: poi-ooxml pulls in poi + the OOXML schemas. Not managed by
              spring-boot-dependencies, hence the explicit version. Used by the
@@ -61,7 +49,6 @@
         <dependency>
             <groupId>org.apache.poi</groupId>
             <artifactId>poi-ooxml</artifactId>
-            <version>${poi.version}</version>
         </dependency>
         <!-- Markdown (com.creed.report.markdown): reading values out of a review's summary table.
              Core + the GFM tables extension only, not flexmark-all (~40 artifacts). Not managed by
@@ -69,12 +56,10 @@
         <dependency>
             <groupId>com.vladsch.flexmark</groupId>
             <artifactId>flexmark</artifactId>
-            <version>${flexmark.version}</version>
         </dependency>
         <dependency>
             <groupId>com.vladsch.flexmark</groupId>
             <artifactId>flexmark-ext-tables</artifactId>
-            <version>${flexmark.version}</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

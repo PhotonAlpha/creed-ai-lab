@@ -6,7 +6,7 @@
     <parent>
         <groupId>com.creed</groupId>
         <artifactId>spring-creed-auth-server</artifactId>
-        <version>1.0.0-SNAPSHOT</version>
+        <version>${revision}</version>
     </parent>
 
     <artifactId>creed-config-management</artifactId>

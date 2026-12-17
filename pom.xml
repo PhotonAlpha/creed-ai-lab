@@ -15,7 +15,7 @@
 
     <groupId>com.creed</groupId>
     <artifactId>spring-creed-auth-server</artifactId>
-    <version>1.0.0-SNAPSHOT</version>
+    <version>${revision}</version>
     <packaging>pom</packaging>
     <name>spring-creed-auth-server</name>
     <description>Creed multi-module OAuth2 stack (Authorization Server + Gateway + Resources)</description>
@@ -30,31 +30,18 @@
 
     <properties>
         <java.version>21</java.version>
-        <spring-boot.version>4.2.0</spring-boot.version>
-        <spring-cloud.version>2026.0.0</spring-cloud.version>
-        <!-- OpenTelemetry Java Instrumentation BOM: aligns opentelemetry-spring-boot-starter,
-             OTLP exporters and the Logback appender on a single version. -->
-        <otel-instrumentation.version>2.32.0</otel-instrumentation.version>
-        <!-- The SDK/API version instrumentation 2.32.0 is built against (its BOM imports
-             opentelemetry-bom 1.66.0). Must override Spring Boot's pin (1.62.0 on Boot 4.1.1):
-             an instrumentation built on a newer API than the SDK on the classpath fails at
-             startup with NoClassDefFoundError (seen as ComponentLoader on the 2.20/1.54 pair). -->
-        <opentelemetry.version>1.66.0</opentelemetry.version>
         <maven.compiler.release>${java.version}</maven.compiler.release>
-        <lombok.version>1.18.46</lombok.version>
-        <!-- camel-spring-boot 4.23.0 is built against Spring Boot 4.1.1 / Spring 7.0.9 (camel-parent). -->
-        <camel.version>4.24.0</camel.version>
-        <!-- httpclient5-observation (the upstream replacement for Micrometer's deprecated
-             httpcomponents.hc5 package) is in no BOM. Keep it on the httpclient5 that Boot manages
-             (5.6.4 on Boot 4.1.1) - a mismatched pair fails at runtime, not at compile time. -->
-        <httpclient5-observation.version>5.6.4</httpclient5-observation.version>
+        <!-- Dependency versions live in creed-ai-lab-dependencies (imported below), not here.
+             This one is for the spring-boot-maven-plugin only - plugin versions cannot come from a BOM;
+             keep it equal to the BOM's spring-boot.version. -->
+        <spring-boot.version>4.2.0</spring-boot.version>
         <!-- 覆盖 parent 同名属性，jacoco 版本由 parent pluginManagement 统一注入 -->
         <jacoco-maven-plugin.version>0.8.13</jacoco-maven-plugin.version>
         <!-- SonarQube reads the per-module XML report produced by jacoco:report during install. -->
         <sonar.coverage.jacoco.xmlReportPaths>${project.build.directory}/site/jacoco/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
-
-        <mapstruct.version>1.6.3</mapstruct.version>
         <maven-compiler-plugin.version>3.10.1</maven-compiler-plugin.version>
+        <flatten-maven-plugin.version>1.7.3</flatten-maven-plugin.version>
+        <maven-enforcer-plugin.version>3.7.0</maven-enforcer-plugin.version>
     </properties>
 
     <modules>
@@ -69,74 +56,19 @@
         <module>creed-gateway-proxy</module>
         <module>creed-config-management</module>
         <module>creed-framework</module>
+        <module>creed-ai-lab-dependencies</module>
     </modules>
 
     <dependencyManagement>
         <dependencies>
-            <!-- Imported BEFORE spring-boot-dependencies so its newer opentelemetry-api/sdk
-                 versions win over Boot's older pins. Required by instrumentation 2.20.1. -->
-            <dependency>
-                <groupId>io.opentelemetry</groupId>
-                <artifactId>opentelemetry-bom</artifactId>
-                <version>${opentelemetry.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-            <dependency>
-                <groupId>org.springframework.boot</groupId>
-                <artifactId>spring-boot-dependencies</artifactId>
-                <version>${spring-boot.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-            <dependency>
-                <groupId>org.springframework.cloud</groupId>
-                <artifactId>spring-cloud-dependencies</artifactId>
-                <version>${spring-cloud.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-            <!-- Source: https://mvnrepository.com/artifact/org.apache.camel.springboot/camel-spring-boot-dependencies -->
-            <dependency>
-                <groupId>org.apache.camel.springboot</groupId>
-                <artifactId>camel-spring-boot-dependencies</artifactId>
-                <version>${camel.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-
-            <dependency>
-                <groupId>io.opentelemetry.instrumentation</groupId>
-                <artifactId>opentelemetry-instrumentation-bom</artifactId>
-                <version>${otel-instrumentation.version}</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-            <!-- Alpha BOM manages opentelemetry-spring-boot-starter and the Logback OTLP
-                 appender (opentelemetry-logback-appender-1.0); both stay in alpha until GA. -->
-            <dependency>
-                <groupId>io.opentelemetry.instrumentation</groupId>
-                <artifactId>opentelemetry-instrumentation-bom-alpha</artifactId>
-                <version>${otel-instrumentation.version}-alpha</version>
-                <type>pom</type>
-                <scope>import</scope>
-            </dependency>
-
-            <dependency>
-                <groupId>org.apache.httpcomponents.client5</groupId>
-                <artifactId>httpclient5-observation</artifactId>
-                <version>${httpclient5-observation.version}</version>
-            </dependency>
-
+            <!-- Every dependency version: Spring Boot / Cloud / Camel / OpenTelemetry BOMs, third-party
+                 libraries and creed-ai-lab's own artifacts. Modules declare groupId + artifactId only. -->
             <dependency>
                 <groupId>com.creed</groupId>
-                <artifactId>creed-common-metrics</artifactId>
-                <version>1.0.0-SNAPSHOT</version>
-            </dependency>
-            <dependency>
-                <groupId>com.creed</groupId>
-                <artifactId>creed-tracker</artifactId>
-                <version>1.0.0-SNAPSHOT</version>
+                <artifactId>creed-ai-lab-dependencies</artifactId>
+                <version>${revision}</version>
+                <type>pom</type>
+                <scope>import</scope>
             </dependency>
         </dependencies>
     </dependencyManagement>
@@ -155,7 +87,6 @@
         <dependency>
             <groupId>org.apache.commons</groupId>
             <artifactId>commons-lang3</artifactId>
-            <version>3.20.0</version>
         </dependency>
     </dependencies>
 
@@ -179,17 +110,18 @@
                         <parameters>true</parameters>
                         <!-- Since JDK 23 javac no longer runs annotation processors found only on the
                              classpath; Lombok must be declared explicitly here or @Slf4j/@Data etc. are
-                             silently skipped. Version is managed by the Spring Boot BOM. -->
+                             silently skipped. The versions come from dependency management (the BOM:
+                             Lombok from Spring Boot, mapstruct-processor declared there), so the processor
+                             and the lombok dependency on the classpath can no longer drift apart. -->
+                        <annotationProcessorPathsUseDepMgmt>true</annotationProcessorPathsUseDepMgmt>
                         <annotationProcessorPaths>
                             <path>
                                 <groupId>org.projectlombok</groupId>
                                 <artifactId>lombok</artifactId>
-                                <version>${lombok.version}</version>
                             </path>
                             <path>
                                 <groupId>org.mapstruct</groupId>
                                 <artifactId>mapstruct-processor</artifactId>
-                                <version>${mapstruct.version}</version>
                             </path>
                         </annotationProcessorPaths>
                     </configuration>
@@ -199,9 +131,151 @@
                     <artifactId>jacoco-maven-plugin</artifactId>
                     <version>${jacoco-maven-plugin.version}</version>
                 </plugin>
+                <!-- The project version is ${revision} (.mvn/maven.config). Without this the installed /
+                     deployed poms keep the literal ${revision} - in <version>, <parent> and the BOM - and
+                     only resolve inside this repo, where maven.config defines it; a project elsewhere that
+                     imports creed-ai-lab-dependencies or depends on creed-tracker fails to read them. -->
+                <plugin>
+                    <groupId>org.codehaus.mojo</groupId>
+                    <artifactId>flatten-maven-plugin</artifactId>
+                    <version>${flatten-maven-plugin.version}</version>
+                    <configuration>
+                        <!-- only ${revision} / ${sha1} / ${changelist} are resolved; the rest of the pom
+                             (dependencyManagement, parent, profiles) is installed unchanged -->
+                        <flattenMode>resolveCiFriendliesOnly</flattenMode>
+                        <!-- also for packaging pom (root, aggregators, the BOM), which flatten skips by default -->
+                        <updatePomFile>true</updatePomFile>
+                    </configuration>
+                    <executions>
+                        <execution>
+                            <id>flatten</id>
+                            <phase>process-resources</phase>
+                            <goals>
+                                <goal>flatten</goal>
+                            </goals>
+                        </execution>
+                        <execution>
+                            <id>flatten-clean</id>
+                            <phase>clean</phase>
+                            <goals>
+                                <goal>clean</goal>
+                            </goals>
+                        </execution>
+                    </executions>
+                </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-enforcer-plugin</artifactId>
+                    <version>${maven-enforcer-plugin.version}</version>
+                    <executions>
+
+                        <!-- ① 开发期：SNAPSHOT 依赖仅告警，便于尽早发现 -->
+                        <execution>
+                            <id>warn-snapshot-deps</id>
+                            <phase>validate</phase>
+                            <goals>
+                                <goal>enforce</goal>
+                            </goals>
+                            <configuration>
+                                <rules>
+                                    <requireReleaseDeps>
+                                        <level>WARN</level>
+                                        <onlyWhenRelease>false</onlyWhenRelease>
+                                        <searchTransitive>true</searchTransitive>
+                                        <failWhenParentIsSnapshot>false</failWhenParentIsSnapshot>
+                                        <excludes>
+                                            <!-- 多模块：本项目兄弟模块在开发期本就是 SNAPSHOT，不必告警 -->
+                                            <exclude>${project.groupId}:*</exclude>
+                                        </excludes>
+                                        <message>[development] SNAPSHOT dependency found - replace it with a release version before releasing.</message>
+                                    </requireReleaseDeps>
+                                </rules>
+                            </configuration>
+                        </execution>
+
+                        <!-- ② 正式版本：严格阻断 -->
+                        <execution>
+                            <id>enforce-no-snapshots</id>
+                            <phase>validate</phase>
+                            <goals>
+                                <goal>enforce</goal>
+                            </goals>
+                            <configuration>
+                                <!-- 一次性报出所有违规，而不是遇到第一个就停 -->
+                                <failFast>false</failFast>
+                                <fail>true</fail>
+                                <rules>
+                                    <!-- 依赖（含传递依赖）和 parent 都不能是 SNAPSHOT；
+                                         onlyWhenRelease=true：项目版本是 SNAPSHOT 时自动跳过 -->
+                                    <requireReleaseDeps>
+                                        <onlyWhenRelease>true</onlyWhenRelease>
+                                        <searchTransitive>true</searchTransitive>
+                                        <failWhenParentIsSnapshot>true</failWhenParentIsSnapshot>
+                                        <!-- 确有必要的例外（尽量不要用）：
+                                        <excludes>
+                                            <exclude>com.example:some-lib</exclude>
+                                        </excludes>
+                                        -->
+                                        <message>A release must not depend on a SNAPSHOT (transitive dependencies and the parent included) - use a release version.</message>
+                                    </requireReleaseDeps>
+                                </rules>
+                            </configuration>
+                        </execution>
+
+                        <!-- ③ 任何时候：禁止不可复现的动态版本（SNAPSHOT 交给①②处理） -->
+                        <execution>
+                            <id>ban-dynamic-versions</id>
+                            <phase>validate</phase>
+                            <goals>
+                                <goal>enforce</goal>
+                            </goals>
+                            <configuration>
+                                <rules>
+                                    <banDynamicVersions>
+                                        <allowSnapshots>true</allowSnapshots>
+                                        <allowLatest>false</allowLatest>
+                                        <allowRelease>false</allowRelease>
+                                        <allowRanges>false</allowRanges>
+                                        <allowRangesWithIdenticalBounds>true</allowRangesWithIdenticalBounds>
+                                        <excludedScopes>
+                                            <excludedScope>test</excludedScope>
+                                        </excludedScopes>
+                                        <verbose>true</verbose>
+                                    </banDynamicVersions>
+                                </rules>
+                            </configuration>
+                        </execution>
+
+                        <!-- ④ 构建环境基线：只检查 Java 版本（Spring Boot 3/4 需 Java 17+）
+                             不检查 Maven 版本：enforcer 3.7.0 插件自身要求 Maven 3.6.3+，版本不够时会直接报错 -->
+                        <execution>
+                            <id>enforce-java-version</id>
+                            <phase>validate</phase>
+                            <goals>
+                                <goal>enforce</goal>
+                            </goals>
+                            <configuration>
+                                <rules>
+                                    <requireJavaVersion>
+                                        <version>[${java.version},)</version>
+                                    </requireJavaVersion>
+                                </rules>
+                            </configuration>
+                        </execution>
+
+                    </executions>
+                </plugin>
             </plugins>
         </pluginManagement>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>flatten-maven-plugin</artifactId>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
@@ -230,4 +304,56 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!-- 发布 profile：由 .mvn/maven.config 中的 -Drelease=true 自动激活
+             也可手动：mvn -Prelease deploy；临时关闭：mvn deploy -Drelease=false
+             额外要求项目自身版本不是 SNAPSHOT -->
+        <profile>
+            <id>release</id>
+            <activation>
+                <property>
+                    <name>release</name>
+                    <value>true</value>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-enforcer-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>enforce-release-version</id>
+                                <phase>validate</phase>
+                                <goals>
+                                    <goal>enforce</goal>
+                                </goals>
+                                <configuration>
+                                    <failFast>false</failFast>
+                                    <rules>
+                                        <requireReleaseVersion>
+                                            <failWhenParentIsSnapshot>true</failWhenParentIsSnapshot>
+                                            <message>The project version must not be a SNAPSHOT when releasing - release with -Drevision=x.y.z (do not edit the poms).</message>
+                                        </requireReleaseVersion>
+                                        <!-- creed-ai-lab-dependencies is imported as ${revision}. requireReleaseDeps
+                                             checks dependencies and the parent, NOT a BOM imported with
+                                             <scope>import</scope>, so a release could still be built on a SNAPSHOT
+                                             BOM whose content changes after the release. regex is a full match
+                                             (String.matches): defined, non-empty, not ending in -SNAPSHOT. -->
+                                        <requireProperty>
+                                            <property>revision</property>
+                                            <message>revision (the version of creed-ai-lab-dependencies) must be defined when releasing - see .mvn/maven.config.</message>
+                                            <regex>^(?!.*-SNAPSHOT$).+$</regex>
+                                            <regexMessage>revision must not be a SNAPSHOT when releasing: the imported BOM creed-ai-lab-dependencies:${revision} can still change after the release - use a release version (-Drevision=x.y.z).</regexMessage>
+                                        </requireProperty>
+                                    </rules>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

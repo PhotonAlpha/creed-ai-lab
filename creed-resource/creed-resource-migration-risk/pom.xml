@@ -7,26 +7,13 @@
     <parent>
         <groupId>com.creed</groupId>
         <artifactId>creed-resource</artifactId>
-        <version>1.0.0-SNAPSHOT</version>
+        <version>${revision}</version>
     </parent>
 
     <artifactId>creed-resource-migration-risk</artifactId>
     <name>creed-resource-migration-risk</name>
     <description>Migration sync risk — what the old repo changed since the baseline, where it went in the migrated repo, and how risky syncing it is</description>
 
-    <properties>
-        <!-- None of these is managed by the Boot BOM.
-             RefactoringMiner: 3.0.13 is the newest release compiled for Java 21 (class version 65);
-             3.1.x is compiled for Java 23 and would not run on this repo's Java 21 runtime.
-             JGit / JDT / commons-io: the versions RefactoringMiner 3.0.13 itself was built against, declared
-             directly because RefactoringMiner only lists them at runtime scope and this module compiles
-             against them. -->
-        <refactoring-miner.version>3.1.6</refactoring-miner.version>
-        <jgit.version>6.10.1.202505221210-r</jgit.version>
-        <jdt-core.version>3.39.0</jdt-core.version>
-        <commons-io.version>2.16.1</commons-io.version>
-        <gumtree.version>3.0.0</gumtree.version>
-    </properties>
 
     <dependencies>
         <dependency>
@@ -41,7 +28,6 @@
         <dependency>
             <groupId>com.github.tsantalis</groupId>
             <artifactId>refactoring-miner</artifactId>
-            <version>${refactoring-miner.version}</version>
             <!-- Everything here serves features this module does not use: mining GitHub / Perforce history,
                  the command line, and the web diff viewer. spark-core and rendersnake would put Jetty 9,
                  javax.servlet and Spring 4.1.6 next to Boot 4; logback-classic is Boot's to provide.
@@ -80,7 +66,6 @@
         <dependency>
             <groupId>org.rendersnake</groupId>
             <artifactId>rendersnake</artifactId>
-            <version>1.9.0</version>
             <exclusions>
                 <exclusion>
                     <groupId>*</groupId>
@@ -92,7 +77,6 @@
         <dependency>
             <groupId>org.apache.poi</groupId>
             <artifactId>poi-ooxml</artifactId>
-            <version>5.4.1</version>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -102,25 +86,27 @@
         <dependency>
             <groupId>com.github.gumtreediff</groupId>
             <artifactId>core</artifactId>
-            <version>${gumtree.version}</version>
         </dependency>
         <!-- Arrived only through github-api; RefactoringMiner's directory mode reads files with it. -->
         <dependency>
             <groupId>commons-io</groupId>
             <artifactId>commons-io</artifactId>
-            <version>${commons-io.version}</version>
+            <!-- what RefactoringMiner was built against. Pinned here, not in the BOM: a BOM entry would also move
+                 other modules' transitive version (see creed-ai-lab-dependencies). -->
+            <version>2.16.1</version>
         </dependency>
         <!-- Commits -> file trees (no git binary needed in the container). -->
         <dependency>
             <groupId>org.eclipse.jgit</groupId>
             <artifactId>org.eclipse.jgit</artifactId>
-            <version>${jgit.version}</version>
+            <!-- what RefactoringMiner was built against (config-server needs 7.x). Pinned here, not in the BOM: a BOM entry would also move
+                 other modules' transitive version (see creed-ai-lab-dependencies). -->
+            <version>6.10.1.202505221210-r</version>
         </dependency>
         <!-- Method-level structure (JavaStructure): which methods/fields an upstream commit touched. -->
         <dependency>
             <groupId>org.eclipse.jdt</groupId>
             <artifactId>org.eclipse.jdt.core</artifactId>
-            <version>${jdt-core.version}</version>
         </dependency>
 
         <!-- Persistence: analyses saved per release, items reviewed as SAFE / ATTENTION. PostgreSQL on the

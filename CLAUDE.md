@@ -18,8 +18,15 @@ Jakarta EE 11, Tomcat 11) · Spring Cloud **2025.1.3** · **Jackson 3** (`tools.
 (not `~/.m2`) · frontend React 19 + TS + Vite 8 + **antd 5** + Ant Design Pro 2 + AntV G6 5 + Splunk RUM (`@splunk/otel-web` 3.2.0, off unless configured) ·
 PostgreSQL on the `creed-artifactory-db` container (env-matrix, creed-resource-jdbc and migration-risk — the latter also MySQL 8 via its `mysql` profile; veracode's report templates: an H2 file under `data/veracode/`, PostgreSQL with profile `postgres`; everything else is in-memory).
 
-Versions live in the root `pom.xml`. Only pin in a module pom when the BOM doesn't manage the
-artifact (e.g. POI in creed-report).
+Dependency versions live in the BOM **`creed-ai-lab-dependencies`** (imported by the root `pom.xml`; project version
+`${revision}` from `.mvn/maven.config`). Modules declare groupId + artifactId only. A BOM entry also pins the artifact
+**transitively in every module** — check `mvn dependency:list` of all modules before/after adding one; four libraries stay
+pinned in their module for that reason (listed in the BOM's header). The root keeps only plugin versions
+(`spring-boot.version` for the plugin — keep it equal to the BOM's). `flatten-maven-plugin` (`resolveCiFriendliesOnly`,
+root + BOM) installs poms with `${revision}` resolved. `maven-enforcer-plugin` (`validate`): SNAPSHOT dependencies only WARN
+during development, version ranges / LATEST / RELEASE always fail (`banDynamicVersions`); profile `release`
+(`-Drelease=true`) fails on a SNAPSHOT project version, dependency or parent, and on a SNAPSHOT `revision` (the imported
+BOM). Release with `-Drevision=x.y.z`, never `versions:set`.
 
 Three modules are **Node, not Maven**, and are absent from the root `pom.xml`: `creed-env-matrix-design`
 (the frontend) and `creed-mock-buddy` (Fastify 5 + TS, Node ≥22), driven with `npm`; and

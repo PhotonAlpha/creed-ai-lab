@@ -1,0 +1,320 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <!-- The one place a dependency version is decided for creed-ai-lab. Imported by the root pom
+         (<scope>import</scope>); no parent, so nothing here is inherited by the modules - a module
+         declares groupId + artifactId only.
+
+         Two rules of an import BOM that decide where a version goes:
+         - an entry declared HERE wins over every imported BOM, whatever the order; between imported
+           BOMs the FIRST one wins (hence opentelemetry-bom before spring-boot-dependencies);
+         - a managed version also pins the artifact when it arrives TRANSITIVELY, in every module. Adding
+           a library here is therefore a reactor-wide decision, not a per-module one.
+         Properties are NOT imported: the root pom cannot read the ones below (it keeps its own
+         spring-boot.version for the spring-boot-maven-plugin).
+
+         NOT managed here, on purpose - pinned in the one module that needs its version, because a BOM
+         entry would change what OTHER modules resolve transitively (measured 2026-12-17, dependency:list of
+         every module before / after the move):
+           org.eclipse.jgit      6.10.1 migration-risk   (config-server resolves 7.8.1 via Spring Cloud Config)
+           commons-io            2.16.1 migration-risk   (creed-report, veracode resolve 2.18.0)
+           json-schema-validator 3.0.9  env-matrix       (migration-risk resolves 2.0.4 at runtime)
+           ecj                   3.42.0 jasper-report    (migration-risk resolves 3.39.0)
+         Move one in only together with a decision on the version the other modules get. -->
+    <groupId>com.creed</groupId>
+    <artifactId>creed-ai-lab-dependencies</artifactId>
+    <version>${revision}</version>
+    <packaging>pom</packaging>
+    <name>creed-ai-lab-dependencies</name>
+    <description>Dependency versions (BOM) for every creed-ai-lab module</description>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!-- same as the root pom's (this pom has no parent, so it declares the plugin itself) -->
+        <flatten-maven-plugin.version>1.7.3</flatten-maven-plugin.version>
+
+        <!-- ===== platform BOMs ===== -->
+        <!-- keep in step with the root pom's spring-boot.version (spring-boot-maven-plugin) -->
+        <spring-boot.version>4.2.0</spring-boot.version>
+        <spring-cloud.version>2026.0.0</spring-cloud.version>
+        <!-- camel-spring-boot is built against a specific Boot / Spring line (camel-parent); move both together -->
+        <camel.version>4.24.0</camel.version>
+        <!-- OpenTelemetry Java Instrumentation BOM: aligns opentelemetry-spring-boot-starter,
+             OTLP exporters and the Logback appender on a single version. -->
+        <otel-instrumentation.version>2.32.0</otel-instrumentation.version>
+        <!-- The SDK/API version instrumentation 2.32.0 is built against (its BOM imports
+             opentelemetry-bom 1.66.0). Must override Spring Boot's pin: an instrumentation built on a
+             newer API than the SDK on the classpath fails at startup with NoClassDefFoundError
+             (seen as ComponentLoader on the 2.20/1.54 pair). -->
+        <opentelemetry.version>1.66.0</opentelemetry.version>
+        <!-- all org.zalando:logbook-* artifacts (simple-metrics, veracode, lb-health, creed-tracker);
+             4.x is the Boot 4 / Jackson 3 line - Logbook 3.x injects a Jackson 2 ObjectMapper bean Boot 4 no
+             longer defines -->
+        <logbook.version>4.2.0</logbook.version>
+
+        <!-- ===== libraries no BOM above manages ===== -->
+        <!-- httpclient5-observation (the upstream replacement for Micrometer's deprecated
+             httpcomponents.hc5 package) is in no BOM. Keep it on the httpclient5 that Boot manages -
+             a mismatched pair fails at runtime, not at compile time. -->
+        <httpclient5-observation.version>5.6.4</httpclient5-observation.version>
+        <!-- deliberately below Boot's 3.21.0: was pinned on every module by the root pom -->
+        <commons-lang3.version>3.20.0</commons-lang3.version>
+        <mapstruct.version>1.6.3</mapstruct.version>
+        <!-- creed-report, creed-resource-veracode, creed-resource-migration-risk -->
+        <poi.version>5.4.1</poi.version>
+        <!-- creed-config-server ({cipher}) -->
+        <spring-security-rsa.version>1.1.3</spring-security-rsa.version>
+        <!-- bcpkix-jdk18on (config-server) is NOT pinned here: the platform imports bc-jdk18on-bom, which manages
+             the whole Bouncy Castle family on one version (1.86 via bc-jdk18on-bom 1.86.2). A pin of our own
+             overrides one member only - the old 1.80 ran on bcprov / bcutil 1.86, and bcpkix 1.80 declares
+             bcutil as the range [1.80,1.81), which banDynamicVersions rejects. From 1.85 on, the family's
+             poms reference each other with exact versions. -->
+        <!-- creed-simple-metrics; the container artifact must match the embedded Tomcat major/minor (11.0 on Boot 4) -->
+        <mod-cluster.version>2.1.1.Final</mod-cluster.version>
+        <!-- creed-simple-metrics; 3.x is the Boot 4 / Framework 7 line (2.8.x was Boot 3) -->
+        <springdoc.version>3.1.1</springdoc.version>
+        <!-- creed-jasper-report. Last of the 6.x line: one jar, PDF exporter included, and it renders onto
+             the same OpenPDF (1.3.32) creed-report's Flying Saucer fork uses - so a difference between the
+             two PDFs is the LAYOUT ENGINE, never the PDF writer. JasperReports 7 splits the PDF exporter
+             into jasperreports-pdf and moves it to net.sf.jasperreports.pdf.*; nothing here needs that yet. -->
+        <jasperreports.version>6.21.3</jasperreports.version>
+        <!-- creed-report -->
+        <webjars-bootstrap.version>5.3.3</webjars-bootstrap.version>
+        <webjars-bootstrap-icons.version>1.11.3</webjars-bootstrap-icons.version>
+        <webjars-locator.version>0.59</webjars-locator.version>
+        <openpdf-html.version>2.2.2</openpdf-html.version>
+        <flexmark.version>0.64.8</flexmark.version>
+        <!-- creed-resource-veracode; 3.0.0 is POI 5 + JEXL 3.3 (poi.version above wins) -->
+        <jxls.version>3.0.0</jxls.version>
+        <!-- creed-resource-migration-risk (RefactoringMiner 3.1.x is Java 23 bytecode). Moved from its pom:
+             "RefactoringMiner: 3.0.13 is the newest release compiled for Java 21 (class version 65);
+             3.1.x is compiled for Java 23 and would not run on this repo's Java 21 runtime.
+             JGit / JDT / commons-io: the versions RefactoringMiner 3.0.13 itself was built against, declared
+             directly because RefactoringMiner only lists them at runtime scope and this module compiles
+             against them." (JGit and commons-io stay pinned in that pom, see above.) -->
+        <refactoring-miner.version>3.1.6</refactoring-miner.version>
+        <jdt-core.version>3.39.0</jdt-core.version>
+        <gumtree.version>3.0.0</gumtree.version>
+        <rendersnake.version>1.9.0</rendersnake.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!-- ===== creed-ai-lab's own libraries ===== -->
+            <dependency>
+                <groupId>com.creed</groupId>
+                <artifactId>creed-common-metrics</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.creed</groupId>
+                <artifactId>creed-tracker</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+
+            <!-- ===== platform BOMs (order matters: first import wins) ===== -->
+            <!-- BEFORE spring-boot-dependencies, so its newer opentelemetry-api/sdk win over Boot's pins -->
+            <dependency>
+                <groupId>io.opentelemetry</groupId>
+                <artifactId>opentelemetry-bom</artifactId>
+                <version>${opentelemetry.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${spring-boot.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.springframework.cloud</groupId>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.camel.springboot</groupId>
+                <artifactId>camel-spring-boot-dependencies</artifactId>
+                <version>${camel.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>io.opentelemetry.instrumentation</groupId>
+                <artifactId>opentelemetry-instrumentation-bom</artifactId>
+                <version>${otel-instrumentation.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <!-- Alpha BOM manages opentelemetry-spring-boot-starter and the Logback OTLP
+                 appender (opentelemetry-logback-appender-1.0); both stay in alpha until GA. -->
+            <dependency>
+                <groupId>io.opentelemetry.instrumentation</groupId>
+                <artifactId>opentelemetry-instrumentation-bom-alpha</artifactId>
+                <version>${otel-instrumentation.version}-alpha</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>org.zalando</groupId>
+                <artifactId>logbook-bom</artifactId>
+                <version>${logbook.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- ===== HTTP / observability ===== -->
+            <dependency>
+                <groupId>org.apache.httpcomponents.client5</groupId>
+                <artifactId>httpclient5-observation</artifactId>
+                <version>${httpclient5-observation.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.jboss.mod_cluster</groupId>
+                <artifactId>mod_cluster-container-tomcat-11.0</artifactId>
+                <version>${mod-cluster.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springdoc</groupId>
+                <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+                <version>${springdoc.version}</version>
+            </dependency>
+
+            <!-- ===== general libraries ===== -->
+            <dependency>
+                <groupId>org.apache.commons</groupId>
+                <artifactId>commons-lang3</artifactId>
+                <version>${commons-lang3.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.mapstruct</groupId>
+                <artifactId>mapstruct</artifactId>
+                <version>${mapstruct.version}</version>
+            </dependency>
+            <!-- annotation processor: read from here by the root's maven-compiler-plugin
+                 (annotationProcessorPathsUseDepMgmt) -->
+            <dependency>
+                <groupId>org.mapstruct</groupId>
+                <artifactId>mapstruct-processor</artifactId>
+                <version>${mapstruct.version}</version>
+            </dependency>
+
+            <!-- ===== security ===== -->
+            <dependency>
+                <groupId>org.springframework.security</groupId>
+                <artifactId>spring-security-rsa</artifactId>
+                <version>${spring-security-rsa.version}</version>
+            </dependency>
+
+            <!-- ===== reports / documents ===== -->
+            <dependency>
+                <groupId>org.apache.poi</groupId>
+                <artifactId>poi-ooxml</artifactId>
+                <version>${poi.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.jxls</groupId>
+                <artifactId>jxls-poi</artifactId>
+                <version>${jxls.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>net.sf.jasperreports</groupId>
+                <artifactId>jasperreports</artifactId>
+                <version>${jasperreports.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.librepdf</groupId>
+                <artifactId>openpdf-html</artifactId>
+                <version>${openpdf-html.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.vladsch.flexmark</groupId>
+                <artifactId>flexmark</artifactId>
+                <version>${flexmark.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.vladsch.flexmark</groupId>
+                <artifactId>flexmark-ext-tables</artifactId>
+                <version>${flexmark.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.webjars</groupId>
+                <artifactId>bootstrap</artifactId>
+                <version>${webjars-bootstrap.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.webjars.npm</groupId>
+                <artifactId>bootstrap-icons</artifactId>
+                <version>${webjars-bootstrap-icons.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.webjars</groupId>
+                <artifactId>webjars-locator-core</artifactId>
+                <version>${webjars-locator.version}</version>
+            </dependency>
+
+            <!-- ===== code analysis (creed-resource-migration-risk) ===== -->
+            <dependency>
+                <groupId>com.github.tsantalis</groupId>
+                <artifactId>refactoring-miner</artifactId>
+                <version>${refactoring-miner.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.jdt</groupId>
+                <artifactId>org.eclipse.jdt.core</artifactId>
+                <version>${jdt-core.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.gumtreediff</groupId>
+                <artifactId>core</artifactId>
+                <version>${gumtree.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.rendersnake</groupId>
+                <artifactId>rendersnake</artifactId>
+                <version>${rendersnake.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <build>
+        <plugins>
+            <!-- installs this BOM with ${revision} resolved, so projects outside this repo can import it
+                 (see the root pom) -->
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>flatten-maven-plugin</artifactId>
+                <version>${flatten-maven-plugin.version}</version>
+                <configuration>
+                    <!-- only ${revision} / ${sha1} / ${changelist} are resolved; the rest of the pom
+                         (dependencyManagement, parent, profiles) is installed unchanged -->
+                    <flattenMode>resolveCiFriendliesOnly</flattenMode>
+                    <!-- also for packaging pom (root, aggregators, the BOM), which flatten skips by default -->
+                    <updatePomFile>true</updatePomFile>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>flatten</id>
+                        <phase>process-resources</phase>
+                        <goals>
+                            <goal>flatten</goal>
+                        </goals>
+                    </execution>
+                    <execution>
+                        <id>flatten-clean</id>
+                        <phase>clean</phase>
+                        <goals>
+                            <goal>clean</goal>
+                        </goals>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+</project>
