@@ -27,7 +27,8 @@ patch host / replicas — chapter 08 practice 1; the two Secrets are created per
 ## Current state
 
 - **Dependencies**: `spring-boot-starter-security` + `spring-security-oauth2-jose` (Nimbus, `NimbusJwtEncoder` /
-  `NimbusJwtDecoder`, as simple-metrics). No resource-server module on the classpath.
+  `NimbusJwtDecoder`, as simple-metrics), `spring-boot-starter-restclient` (`client/`). No resource-server module on the
+  classpath.
 - **Signing key**: SSL bundle `creed-security-jwt` = the PKI's `creed-gateway-partner` keystore (the same key
   creed-simple-metrics signs with; its tokens still fail here on `iss` / `aud`). `key.password` must be set — without
   it `JWK.load` gets no private key (`JwtConfiguration#jwkSource` fails startup then). Tests use a throwaway
@@ -37,6 +38,14 @@ patch host / replicas — chapter 08 practice 1; the two Secrets are created per
 - `web/`: `AccessTokenAuthenticationFilter` (Bearer header → `JwtVerifier.verify(ACCESS)` → `AccessTokenAuthentication`
   with `SCOPE_<scope>` authorities; due → `X-Refreshed-Access-Token` + `-Expires-In`), `BearerTokenAuthenticationEntryPoint`
   (401, RFC 6750 challenge), `BearerTokenAccessDeniedHandler` (403 `insufficient_scope`, or `{"error":"csrf"}`).
+  The filter refreshes BEFORE it builds the Authentication: `AccessTokenAuthentication(token, refreshed)` -
+  authorities / name / audit from the incoming token, `currentToken()` = the fresh one if this request issued it.
+- `client/`: token relay. `BearerRelayInterceptor` sets (replaces) `Authorization: Bearer <currentToken()>` from the
+  SecurityContext - never from the request header, which still holds the old token. `downstreamRestClient` only when
+  `creed.downstream.base-url` / `CREED_DOWNSTREAM_BASE_URL` is set (no empty fallback in yml: `@ConditionalOnProperty`
+  counts it as set). Per client, never a global customizer (it would hand the user's token to any host); the target
+  must accept `aud: creed-resource-security`. Off the request thread the SecurityContext needs propagating
+  (`DelegatingSecurityContextAsyncTaskExecutor`), else no token goes out. `BearerRelayInterceptorTest` (standalone).
 - `config/SecurityConfiguration`: two stateless chains, the same filter / handlers:
   1. actuator (`EndpointRequest.toAnyEndpoint()`): `health` + probes open, details `when-authorized` with
      `SCOPE_actuator`; every other endpoint `SCOPE_actuator`.

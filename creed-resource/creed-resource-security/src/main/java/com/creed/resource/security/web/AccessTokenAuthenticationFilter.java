@@ -29,7 +29,8 @@ import java.time.Duration;
  *       (a bad token is never treated as "anonymous");</li>
  *   <li>good → {@link AccessTokenAuthentication} in the security context (this request only: stateless, nothing is
  *       saved to a session), and - sliding expiry - when the token is due ({@code exp - refresh-window <= now <= exp
- *       + leeway}) a fresh one in {@value #HEADER} / {@value #EXPIRES_HEADER}.</li>
+ *       + leeway}) a fresh one in {@value #HEADER} / {@value #EXPIRES_HEADER}, and in the Authentication
+ *       ({@link AccessTokenAuthentication#currentToken()}) for downstream calls of this same request.</li>
  * </ul>
  * The refresh headers are set before the rest of the chain: once the controller writes the body the response may be
  * committed and a later header is dropped. So a request that then fails authorization (403) still hands out the fresh
@@ -77,17 +78,21 @@ public class AccessTokenAuthenticationFilter extends OncePerRequestFilter {
             return;
         }
 
+        // Refresh first: the fresh token goes into the Authentication too, so a downstream call made while this
+        // request runs relays it (AccessTokenAuthentication#currentToken), not the one about to expire.
+        Jwt fresh = refresher.refreshIfDue(TokenType.ACCESS, jwt).orElse(null);
+
         SecurityContext context = contexts.createEmptyContext();
-        context.setAuthentication(new AccessTokenAuthentication(jwt));
+        context.setAuthentication(new AccessTokenAuthentication(jwt, fresh));
         contexts.setContext(context);
 
-        refresher.refreshIfDue(TokenType.ACCESS, jwt).ifPresent(fresh -> {
+        if (fresh != null) {
             response.setHeader(HEADER, fresh.getTokenValue());
             response.setHeader(EXPIRES_HEADER,
                     String.valueOf(Duration.between(fresh.getIssuedAt(), fresh.getExpiresAt()).toSeconds()));
             log.debug("access token refreshed: sub={} old jti={} new jti={}", jwt.getSubject(), jwt.getId(),
                     fresh.getId());
-        });
+        }
         chain.doFilter(request, response);
     }
 }

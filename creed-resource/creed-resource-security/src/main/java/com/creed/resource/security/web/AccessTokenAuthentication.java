@@ -1,5 +1,6 @@
 package com.creed.resource.security.web;
 
+import lombok.AccessLevel;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
@@ -23,12 +24,35 @@ public class AccessTokenAuthentication extends AbstractAuthenticationToken {
 
     public static final String SCOPE_PREFIX = "SCOPE_";
 
+    /** The token this request was authenticated with: authorities, name and audit (its {@code jti}) come from it. */
     private final Jwt token;
 
+    /** The fresh token {@link AccessTokenAuthenticationFilter} issued for this request, {@code null} if none was due. */
+    @Getter(AccessLevel.NONE)
+    private final Jwt refreshed;
+
     public AccessTokenAuthentication(Jwt token) {
+        this(token, null);
+    }
+
+    /**
+     * @param refreshed the token issued in this request's sliding refresh, or {@code null}. Same claims as
+     *                  {@code token} apart from iat / nbf / exp / jti, so the authorities are {@code token}'s.
+     */
+    public AccessTokenAuthentication(Jwt token, Jwt refreshed) {
         super(authorities(token));
         this.token = token;
+        this.refreshed = refreshed;
         setAuthenticated(true);
+    }
+
+    /**
+     * The token to send downstream: the refreshed one if this request issued it, else the one it came with. A long
+     * request or a task it hands off can outlive the incoming token ({@code refresh-window} + leeway); the fresh one
+     * has a whole ttl left. Read by {@link com.creed.resource.security.client.BearerRelayInterceptor}.
+     */
+    public Jwt currentToken() {
+        return refreshed != null ? refreshed : token;
     }
 
     /** The token value: {@code getCredentials()} is what {@code eraseCredentials} and loggers may touch - keep it the Jwt. */
