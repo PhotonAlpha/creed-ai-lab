@@ -17,7 +17,6 @@ import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.time.Duration;
 
 /**
  * Authenticates {@code Authorization: Bearer <access token>} - the job spring-security-oauth2-resource-server's
@@ -42,8 +41,8 @@ import java.time.Duration;
 @Slf4j
 public class AccessTokenAuthenticationFilter extends OncePerRequestFilter {
 
-    public static final String HEADER = "X-Refreshed-Access-Token";
-    public static final String EXPIRES_HEADER = "X-Refreshed-Access-Token-Expires-In";
+    public static final String HEADER = BearerTokens.REFRESHED_HEADER;
+    public static final String EXPIRES_HEADER = BearerTokens.REFRESHED_EXPIRES_HEADER;
 
     private final JwtVerifier verifier;
     private final JwtRefresher refresher;
@@ -87,9 +86,7 @@ public class AccessTokenAuthenticationFilter extends OncePerRequestFilter {
         contexts.setContext(context);
 
         if (fresh != null) {
-            response.setHeader(HEADER, fresh.getTokenValue());
-            response.setHeader(EXPIRES_HEADER,
-                    String.valueOf(Duration.between(fresh.getIssuedAt(), fresh.getExpiresAt()).toSeconds()));
+            BearerTokens.writeRefreshed(response, fresh);
             log.debug("access token refreshed: sub={} old jti={} new jti={}", jwt.getSubject(), jwt.getId(),
                     fresh.getId());
         }
