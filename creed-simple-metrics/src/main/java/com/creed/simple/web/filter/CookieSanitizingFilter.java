@@ -2,13 +2,9 @@ package com.creed.simple.web.filter;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
-import jakarta.servlet.ServletOutputStream;
-import jakarta.servlet.WriteListener;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
-import jakarta.servlet.http.HttpServletResponseWrapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
@@ -16,18 +12,13 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.io.PrintWriter;
-import java.io.Writer;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.Collectors;
 
 /**
  * Keeps cookies the application must not see or hand out off the exchange, <em>before</em> business code runs and
@@ -256,303 +247,6 @@ public class CookieSanitizingFilter extends OncePerRequestFilter {
         return ResponseCookie.from(name, "").path(path).domain(domain).maxAge(0).secure(secure).build().toString();
     }
 
-    /**
-     * Request view that exposes only the surviving cookies — both via {@link #getCookies()} and via a
-     * rebuilt {@code Cookie} header, so code that re-parses the raw header sees the same clean set.
-     */
-    private static final class SanitizedCookieRequest extends HttpServletRequestWrapper {
-
-        private final Cookie[] cookies;
-        private final String cookieHeader; // null when every cookie was stripped
-
-        SanitizedCookieRequest(HttpServletRequest request, List<Cookie> valid) {
-            super(request);
-            this.cookies = valid.toArray(new Cookie[0]);
-            this.cookieHeader = valid.isEmpty() ? null : valid.stream()
-                    .map(c -> c.getName() + "=" + c.getValue())
-                    .collect(Collectors.joining("; "));
-        }
-
-        /** {@code null} without cookies: that is the servlet contract ({@code HttpServletRequest#getCookies}). */
-        @Override
-        public Cookie[] getCookies() {
-            return cookies.length == 0 ? null : cookies.clone();
-        }
-
-        @Override
-        public String getHeader(String name) {
-            return HttpHeaders.COOKIE.equalsIgnoreCase(name) ? cookieHeader : super.getHeader(name);
-        }
-
-        @Override
-        public Enumeration<String> getHeaders(String name) {
-            if (HttpHeaders.COOKIE.equalsIgnoreCase(name)) {
-                return cookieHeader == null ? Collections.emptyEnumeration()
-                        : Collections.enumeration(List.of(cookieHeader));
-            }
-            return super.getHeaders(name);
-        }
-    }
-
-    /**
-     * Response view that validates cookies at write time — {@code addCookie} plus the raw
-     * {@code addHeader}/{@code setHeader} paths — and silently drops any that fail RFC 6265 or are blacklisted, so such
-     * a {@code Set-Cookie} never reaches the client. It also runs the browser expiry once, at the last moment the
-     * headers can change: before the first body byte, {@code flushBuffer}, {@code sendError} or {@code sendRedirect}.
-     */
-    private static final class SanitizingResponseWrapper extends HttpServletResponseWrapper {
-
-        private final CookieBlacklist blacklist;
-        private Runnable beforeCommit; // null once run, or when there is nothing to expire
-        private ServletOutputStream outputStream;
-        private PrintWriter writer;
-
-        SanitizingResponseWrapper(HttpServletResponse response, CookieBlacklist blacklist, Runnable beforeCommit) {
-            super(response);
-            this.blacklist = blacklist;
-            this.beforeCommit = beforeCommit;
-        }
-
-        void beforeCommit() {
-            Runnable run = beforeCommit;
-            if (run != null) {
-                beforeCommit = null;
-                run.run();
-            }
-        }
-
-        @Override
-        public ServletOutputStream getOutputStream() throws IOException {
-            if (beforeCommit == null) {
-                return super.getOutputStream();
-            }
-            if (outputStream == null) {
-                outputStream = new CommitAwareOutputStream(super.getOutputStream(), this::beforeCommit);
-            }
-            return outputStream;
-        }
-
-        @Override
-        public PrintWriter getWriter() throws IOException {
-            if (beforeCommit == null) {
-                return super.getWriter();
-            }
-            if (writer == null) {
-                writer = new PrintWriter(new CommitAwareWriter(super.getWriter(), this::beforeCommit));
-            }
-            return writer;
-        }
-
-        @Override
-        public void flushBuffer() throws IOException {
-            beforeCommit();
-            super.flushBuffer();
-        }
-
-        @Override
-        public void sendError(int sc) throws IOException {
-            beforeCommit();
-            super.sendError(sc);
-        }
-
-        @Override
-        public void sendError(int sc, String msg) throws IOException {
-            beforeCommit();
-            super.sendError(sc, msg);
-        }
-
-        @Override
-        public void sendRedirect(String location) throws IOException {
-            beforeCommit();
-            super.sendRedirect(location);
-        }
-
-        @Override
-        public void sendRedirect(String location, int sc) throws IOException {
-            beforeCommit();
-            super.sendRedirect(location, sc);
-        }
-
-        @Override
-        public void sendRedirect(String location, boolean clearBuffer) throws IOException {
-            beforeCommit();
-            super.sendRedirect(location, clearBuffer);
-        }
-
-        @Override
-        public void sendRedirect(String location, int sc, boolean clearBuffer) throws IOException {
-            beforeCommit();
-            super.sendRedirect(location, sc, clearBuffer);
-        }
-
-        @Override
-        public void addCookie(Cookie cookie) {
-            String name = cookie.getName();
-            if (!isRfc6265Valid(name, cookie.getValue(), cookie.getDomain(), cookie.getPath())) {
-                log.warn("dropping invalid Set-Cookie '{}' (RFC 6265)", name);
-            } else if (blacklist.blocks(name)) {
-                log.debug("dropping Set-Cookie '{}' (blacklisted)", name);
-            } else {
-                super.addCookie(cookie);
-            }
-        }
-
-        @Override
-        public void addHeader(String name, String value) {
-            if (isSetCookie(name) && dropped(value)) {
-                return;
-            }
-            super.addHeader(name, value);
-        }
-
-        @Override
-        public void setHeader(String name, String value) {
-            if (!isSetCookie(name)) {
-                super.setHeader(name, value);
-                return;
-            }
-            if (value != null && dropped(value)) {
-                return;
-            }
-            super.setHeader(name, value); // the expiries are not in yet: they are written at commit
-        }
-
-        private boolean dropped(String setCookie) {
-            if (!isValidSetCookie(setCookie)) {
-                log.warn("dropping invalid Set-Cookie header (RFC 6265)");
-                return true;
-            }
-            String name = cookieName(setCookie);
-            if (blacklist.blocks(name)) {
-                log.debug("dropping Set-Cookie '{}' (blacklisted)", name);
-                return true;
-            }
-            return false;
-        }
-
-        private static boolean isSetCookie(String name) {
-            return HttpHeaders.SET_COOKIE.equalsIgnoreCase(name);
-        }
-
-        /**
-         * Parses a raw {@code Set-Cookie} header into name=value plus {@code Domain}/{@code Path} and runs
-         * it through {@link CookieSanitizingFilter#isRfc6265Valid}. Non char-set attributes (Max-Age, Secure, HttpOnly, SameSite)
-         * are not part of RFC 6265 name/value/domain/path validation and are ignored.
-         */
-        private static boolean isValidSetCookie(String setCookie) {
-            if (!StringUtils.hasText(setCookie)) {
-                return false;
-            }
-            String name = null;
-            String value = null;
-            String domain = null;
-            String path = null;
-            boolean first = true;
-            for (String part : setCookie.split(";")) {
-                String token = part.trim();
-                if (first) {
-                    first = false;
-                    int eq = token.indexOf('=');
-                    name = eq >= 0 ? token.substring(0, eq) : token;
-                    value = eq >= 0 ? token.substring(eq + 1) : null;
-                } else if (token.regionMatches(true, 0, "Domain=", 0, 7)) {
-                    domain = token.substring(7);
-                } else if (token.regionMatches(true, 0, "Path=", 0, 5)) {
-                    path = token.substring(5);
-                }
-            }
-            return isRfc6265Valid(name, value, domain, path);
-        }
-    }
-
-    /** Runs {@code beforeCommit} before the first byte (or flush / close) reaches the container's stream. */
-    private static final class CommitAwareOutputStream extends ServletOutputStream {
-
-        private final ServletOutputStream delegate;
-        private final Runnable beforeCommit;
-
-        CommitAwareOutputStream(ServletOutputStream delegate, Runnable beforeCommit) {
-            this.delegate = delegate;
-            this.beforeCommit = beforeCommit;
-        }
-
-        @Override
-        public void write(int b) throws IOException {
-            beforeCommit.run();
-            delegate.write(b);
-        }
-
-        @Override
-        public void write(byte[] b, int off, int len) throws IOException {
-            beforeCommit.run();
-            delegate.write(b, off, len);
-        }
-
-        @Override
-        public void flush() throws IOException {
-            beforeCommit.run();
-            delegate.flush();
-        }
-
-        @Override
-        public void close() throws IOException {
-            beforeCommit.run();
-            delegate.close();
-        }
-
-        @Override
-        public boolean isReady() {
-            return delegate.isReady();
-        }
-
-        @Override
-        public void setWriteListener(WriteListener listener) {
-            delegate.setWriteListener(listener);
-        }
-    }
-
-    /** {@link CommitAwareOutputStream} for {@code getWriter()}. */
-    private static final class CommitAwareWriter extends Writer {
-
-        private final PrintWriter delegate;
-        private final Runnable beforeCommit;
-
-        CommitAwareWriter(PrintWriter delegate, Runnable beforeCommit) {
-            this.delegate = delegate;
-            this.beforeCommit = beforeCommit;
-        }
-
-        @Override
-        public void write(char[] cbuf, int off, int len) {
-            beforeCommit.run();
-            delegate.write(cbuf, off, len);
-        }
-
-        @Override
-        public void write(String str, int off, int len) {
-            beforeCommit.run();
-            delegate.write(str, off, len);
-        }
-
-        @Override
-        public void write(int c) {
-            beforeCommit.run();
-            delegate.write(c);
-        }
-
-        @Override
-        public void flush() {
-            beforeCommit.run();
-            delegate.flush();
-        }
-
-        @Override
-        public void close() {
-            beforeCommit.run();
-            delegate.close();
-        }
-    }
-
     /** {@code "a=1; Path=/"} -> {@code a}. */
     static String cookieName(String setCookie) {
         int semi = setCookie.indexOf(';');
@@ -566,7 +260,7 @@ public class CookieSanitizingFilter extends OncePerRequestFilter {
      * validateCookieName/Value/Domain/Path in its constructor. Invalid input throws
      * {@link IllegalArgumentException}.
      */
-    private static boolean isRfc6265Valid(String name, String value, String domain, String path) {
+    static boolean isRfc6265Valid(String name, String value, String domain, String path) {
         if (!StringUtils.hasText(name)) {
             return false;
         }

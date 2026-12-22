@@ -5,11 +5,15 @@ import com.creed.simple.web.filter.CookieSanitizingFilter;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpServletResponseWrapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.ResponseCookie;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.Writer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -355,6 +359,52 @@ class CookieBlacklistFilterTest {
         });
 
         assertThat(response.getContentAsString()).isEqualTo("ok");
+    }
+
+    @Test
+    void aBarePrintlnTriggersItToo() throws Exception {
+        // PrintWriter.println() writes the separator straight to its `out`, past write(...)
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter("tracking").doFilter(request(new Cookie("tracking", "t9")), response, (req, res) -> {
+            res.getWriter().println();
+            assertThat(((HttpServletResponse) res).getHeaders("Set-Cookie")).hasSize(2);
+        });
+
+        assertThat(response.getContentAsString()).isEqualTo(System.lineSeparator());
+    }
+
+    @Test
+    void aWriteErrorReachesCheckError() throws Exception {
+        // the container's writer swallows the IOException (client gone) into its error flag; the caller must see it
+        PrintWriter broken = new PrintWriter(new Writer() {
+            @Override
+            public void write(char[] cbuf, int off, int len) throws IOException {
+                throw new IOException("Broken pipe");
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        });
+        HttpServletResponse container = new HttpServletResponseWrapper(new MockHttpServletResponse()) {
+            @Override
+            public PrintWriter getWriter() {
+                return broken;
+            }
+        };
+
+        boolean[] error = new boolean[1];
+        filter("tracking").doFilter(request(new Cookie("tracking", "t9")), container, (req, res) -> {
+            PrintWriter writer = res.getWriter();
+            writer.print("ok");
+            error[0] = writer.checkError();
+        });
+
+        assertThat(error[0]).isTrue();
     }
 
     @Test
