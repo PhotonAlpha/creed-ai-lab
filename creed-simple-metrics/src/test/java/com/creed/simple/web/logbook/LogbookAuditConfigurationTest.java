@@ -24,7 +24,7 @@ class LogbookAuditConfigurationTest {
     private static CreedLogbookProperties properties(List<String> skipPaths, List<String> allowedContentTypes) {
         return new CreedLogbookProperties(skipPaths, allowedContentTypes,
                 new CreedLogbookProperties.BodyOnError(false, 500), new CreedLogbookProperties.Toggle(true),
-                new CreedLogbookProperties.Toggle(true));
+                new CreedLogbookProperties.Toggle(true), new CreedLogbookProperties.SplunkRum(false, "a"));
     }
 
     private static HttpRequest request(String path, String contentType) {

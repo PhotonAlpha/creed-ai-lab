@@ -11,7 +11,7 @@ narrative content belongs in a skill or a `HANDOFF.md` (§6).
 
 Java **21** source/target, built with **JDK 25** · Spring Boot **4.1.1** (Spring Framework 7,
 Jakarta EE 11, Tomcat 11) · Spring Cloud **2025.1.3** · **Jackson 3** (`tools.jackson.*`; annotations stay
-`com.fasterxml.jackson.annotation`) · Camel 4.23.0 (simple-metrics only) · Logbook 4.2.0 (simple-metrics; veracode's Jira client; lb-health's probes, Splunk style) · resilience4j 2.3.0 (lb-health via `spring-cloud-starter-circuitbreaker-resilience4j`; simple-metrics' camel-http circuit breaker via `resilience4j-spring-boot3`; Spring Cloud BOM)
+`com.fasterxml.jackson.annotation`) · Camel 4.23.0 (simple-metrics only) · Logbook 4.2.0 (simple-metrics; veracode's Jira client; lb-health's probes, Splunk style) · resilience4j 2.4.0 (lb-health via `spring-cloud-starter-circuitbreaker-resilience4j`; simple-metrics' camel-http circuit breaker via `resilience4j-spring-boot4`; Spring Cloud BOM)
 · JasperReports 6.21.3 (jasper-report only) · JXLS 3.0.0 (veracode report templates) · FreeMarker 2.3.x (Boot-managed; creed-resource-jdbc's SQL templates)
 · RefactoringMiner 3.1.6 + JGit 6.10 + JDT 3.39 + Thymeleaf (migration-risk only; 3.1.x is Java 23 bytecode → run on JDK 25) · httpclient5 5.6.4 (Boot-managed) · json-schema-validator 3.0.9 (env-matrix; the Jackson 3 line)
 · Maven 3.9.16, local repo **`/Users/ethan/Desktop/workspace/repos`**
@@ -167,10 +167,9 @@ that silently isn't auto-configured.
   omits a `boolean` field is a 400). Every module sets `spring.jackson.use-jackson2-defaults: true`; a new
   module must too. `JsonNode.asText()`/`findValuesAsText` → `asString()`/`findValuesAsString`.
 - **Spring Framework 7 `HttpHeaders` is not a `Map`**: `containsKey` → `containsHeader`.
-- **resilience4j-spring-boot3 2.3.0 binds no Micrometer meters on Boot 4** — its metrics auto-configuration orders
-  after Boot 3's `MetricsAutoConfiguration` (moved), sorts first, and `@ConditionalOnBean(MeterRegistry)` fails silently.
-  Bind `TaggedCircuitBreakerMetrics` (/ `TaggedBulkheadMetrics`) as a `MeterBinder` bean yourself (simple-metrics'
-  `CircuitBreakerMetricsConfiguration`). Its health indicator is Boot 3-only too.
+- **resilience4j on Boot 4 is `resilience4j-spring-boot4`, never `-spring-boot3`** — since 2.4.0 (Spring Cloud
+  2026.0.0) the boot3 module's `SpringBoot3Verifier` fails start-up ("only compatible with Spring Boot 3.x"); 2.3.0's
+  started but silently bound no meters and no health indicator. Auto-config packages: `io.github.resilience4j.springboot.*`.
 - **Tomcat 11**: anything versioned to the servlet container must follow (mod_cluster →
   `mod_cluster-container-tomcat-11.0`).
 - **Stale classes hide a broken upgrade**: maven-compiler skips modules whose sources did not change,

@@ -1,8 +1,8 @@
 package com.creed.simple.config;
 
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
-import io.github.resilience4j.springboot3.circuitbreaker.autoconfigure.CircuitBreakerAutoConfiguration;
-import io.github.resilience4j.springboot3.circuitbreaker.autoconfigure.CircuitBreakerMetricsAutoConfiguration;
+import io.github.resilience4j.springboot.circuitbreaker.autoconfigure.CircuitBreakerAutoConfiguration;
+import io.github.resilience4j.springboot.circuitbreaker.autoconfigure.CircuitBreakerMetricsAutoConfiguration;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -14,8 +14,10 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * The breakers' meters with Boot 4's real metrics auto-configuration - the breakers are created on first call, long
- * after start-up, and resilience4j 2.3.0's own metrics auto-configuration is written for Boot 3.
+ * The breakers' meters with Boot 4's real metrics auto-configuration and resilience4j-spring-boot4's own - no binder of
+ * ours. The breakers are created on first call, long after start-up, so the meters must follow the registry's events.
+ * (resilience4j-spring-boot3 2.3.0 bound nothing on Boot 4 and needed our own {@code TaggedCircuitBreakerMetrics}
+ * binder; 2.4.0's spring-boot3 module refuses to start on Boot 4 at all.)
  */
 class CircuitBreakerMetricsTest {
 
@@ -24,7 +26,6 @@ class CircuitBreakerMetricsTest {
                     MetricsAutoConfiguration.class, CompositeMeterRegistryAutoConfiguration.class,
                     SimpleMetricsExportAutoConfiguration.class,
                     CircuitBreakerAutoConfiguration.class, CircuitBreakerMetricsAutoConfiguration.class))
-            .withUserConfiguration(CircuitBreakerMetricsConfiguration.class)
             .withPropertyValues("resilience4j.circuitbreaker.configs.default.sliding-window-size=10",
                     "resilience4j.circuitbreaker.configs.default.register-health-indicator=false");
 
@@ -41,21 +42,5 @@ class CircuitBreakerMetricsTest {
             assertThat(meters.find("resilience4j.circuitbreaker.not.permitted.calls").tag("name", "http-catalog-resource")
                     .counters()).isNotEmpty();
         });
-    }
-
-    /** Pins the reason CircuitBreakerMetricsConfiguration exists; delete both once resilience4j targets Boot 4. */
-    @Test
-    void resilience4jsOwnMetricsConfigurationBindsNothingOnBoot4() {
-        new ApplicationContextRunner()
-                .withConfiguration(AutoConfigurations.of(
-                        MetricsAutoConfiguration.class, CompositeMeterRegistryAutoConfiguration.class,
-                        SimpleMetricsExportAutoConfiguration.class,
-                        CircuitBreakerAutoConfiguration.class, CircuitBreakerMetricsAutoConfiguration.class))
-                .withPropertyValues("resilience4j.circuitbreaker.configs.default.register-health-indicator=false")
-                .run(context -> {
-                    context.getBean(CircuitBreakerRegistry.class).circuitBreaker("http-catalog-resource");
-                    assertThat(context.getBean(MeterRegistry.class).find("resilience4j.circuitbreaker.state").gauges())
-                            .isEmpty();
-                });
     }
 }

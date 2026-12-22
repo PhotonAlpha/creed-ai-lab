@@ -6,8 +6,10 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.util.StringUtils;
+import org.zalando.logbook.HttpLogFormatter;
 import org.zalando.logbook.HttpRequest;
 import org.zalando.logbook.Strategy;
+import org.zalando.logbook.attributes.AttributeExtractor;
 
 import java.util.List;
 import java.util.Locale;
@@ -95,5 +97,30 @@ public class LogbookAuditConfiguration {
                         : "; never for paths " + properties.skipPaths() + " (status and headers still logged)");
         return new ContentAwareBodyStrategy(allowed, bodyOnError.enabled(), bodyOnError.minimumStatus(),
                 properties.skipPaths());
+    }
+
+    /**
+     * Replaces the auto-configuration's {@code splunkHttpLogFormatter} (it backs off on any {@link HttpLogFormatter}
+     * bean) under the same switch, {@code logbook.format.style: splunk}: {@code duration=317 ms}, plus
+     * {@code splunk_rum_sid=} when {@link #splunkRumSidExtractor} is on. Every other style keeps Logbook's formatter.
+     */
+    @Bean
+    @ConditionalOnProperty(name = "logbook.format.style", havingValue = "splunk")
+    public HttpLogFormatter creedSplunkHttpLogFormatter() {
+        return new CreedSplunkHttpLogFormatter();
+    }
+
+    /**
+     * The Splunk RUM session id on every line ({@link SplunkRumSidExtractor}). Replaces the auto-configuration's
+     * {@code attributeExtractor} ({@code @ConditionalOnMissingBean}), so {@code logbook.attribute-extractors} (none set
+     * here) would no longer apply while this is on.
+     */
+    @Bean
+    @ConditionalOnProperty(name = "creed.logbook.splunk-rum.enabled", havingValue = "true")
+    public AttributeExtractor splunkRumSidExtractor(CreedLogbookProperties properties) {
+        String cookie = properties.splunkRum().cookie();
+        log.info("Splunk RUM session on the Logbook lines: splunk_rum_sid from cookie {}, {} without it", cookie,
+                SplunkRumSidExtractor.NONE);
+        return new SplunkRumSidExtractor(cookie);
     }
 }

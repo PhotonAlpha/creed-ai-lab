@@ -82,12 +82,26 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   - 2026-12-16: a second, hc5-`SSLContexts` policy (`sitRelaxedTlsPolicy2`) was compared by real handshakes and left
     commented out: identical for self-signed / mutually-imported JKS, but JVM cacerts fallback, no alias check, and an
     unset key password breaks it. `ClientTlsPolicy.resolve(BeanFactory)` removed; `resolve(ObjectProvider)` only.
+- 2026-12-23: **Logbook `splunk` style: `duration=317 ms` + `splunk_rum_sid=`** — `CreedSplunkHttpLogFormatter` replaces
+  Logbook's under `logbook.format.style: splunk` (the unit after the response duration; Splunk's key=value extraction
+  still reads the number). `creed.logbook.splunk-rum.enabled` (`CREED_SPLUNK_RUM_ENABLED`, default on) registers
+  `SplunkRumSidExtractor`, a Logbook `AttributeExtractor`: the request's `_splunk_rum_sid` cookie value, `NA` without
+  it (or when it is not `[A-Za-z0-9_-]{1,64}` - no field forging), printed right after `correlation=` on the request
+  and the response line. No filter, no MDC, no cookie handed out (a mock `_splunk_mock_sid` was tried the same day and
+  dropped, asked for). Outbound (hc5) lines show `NA` unless that call carries the cookie. Verified on a running node.
+- 2026-12-23: **resilience4j-spring-boot3 → resilience4j-spring-boot4** — Spring Cloud 2026.0.0 manages resilience4j
+  2.4.0, whose spring-boot3 module fails start-up on Boot 4 (`SpringBoot3Verifier`: "Module
+  'io.github.resilience4j:resilience4j-spring-boot3' is only compatible with Spring Boot 3.x"). Auto-configuration
+  packages are `io.github.resilience4j.springboot.*` now. Its metrics auto-config orders after Boot 4's
+  `MetricsAutoConfiguration` and publishes the breakers' meters itself, so our `CircuitBreakerMetricsConfiguration`
+  and the test pinning its reason are deleted (`CircuitBreakerMetricsTest` now checks resilience4j's own publisher).
+  Started locally with `primary`: up, `/actuator/circuitbreakers` answers.
 - 2026-11-29: **Circuit breaker on every camel-http component** — `CircuitBreakerExecHandler` before RETRY, one
   resilience4j breaker per component x cluster (`<component>-<service-id>`, e.g. `http-catalog-resource`), failure =
   exception or 5xx, open = `CallNotPermittedException` before anything is sent (route answers 500 like any connection
   failure). `creed.camel.http[-components.<name>].circuit-breaker.enabled` (default on), tuning under
   `resilience4j.circuitbreaker.configs.default` / `instances.<name>`. Meters `resilience4j_circuitbreaker_*{name=…}`
-  bound by our own `CircuitBreakerMetricsConfiguration`. Verified on a running node (catalog down, health check toggled
+  bound by our own `CircuitBreakerMetricsConfiguration` (gone since 2026-12-23, see above). Verified on a running node (catalog down, health check toggled
   off): OPEN after 20 failures, 6 rejected, all meters in `/actuator/prometheus`. No bulkhead yet (per cluster, later).
   Design: `docs/camel-http-circuit-breaker.md`.
 - 2026-11-15: **Pool metric names by rule + batch load-balanced RestClients** — `PoolMetricNames` names every
@@ -271,10 +285,9 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Re
   `DNS:<name>,DNS:localhost` only - an environment whose instances register by IP or another host name fails the
   handshake outside `sit`. Fix the certificate (or the registry), not the policy. Don't add a `@Profile("!sit")` strict
   bean either: strict is the `ObjectProvider` fallback on purpose, so a missing/typo'd profile can never go relaxed.
-- **resilience4j-spring-boot3 2.3.0 binds no meters on Boot 4**: its `CircuitBreakerMetricsAutoConfiguration` orders
-  itself after Boot 3's `MetricsAutoConfiguration` (moved in Boot 4), sorts first and its
-  `@ConditionalOnBean(MeterRegistry)` fails silently. `CircuitBreakerMetricsConfiguration` binds
-  `TaggedCircuitBreakerMetrics` itself; `CircuitBreakerMetricsTest` pins both facts. A bulkhead needs the same.
+- **resilience4j on Boot 4 = `resilience4j-spring-boot4`** (2.4.0+, packages `io.github.resilience4j.springboot.*`).
+  The spring-boot3 module refuses to start on Boot 4 since 2.4.0; on 2.3.0 it started but bound no meters. The
+  boot4 module publishes the meters itself - no binder of ours (a bulkhead's included).
 - **A camel-http target host that is not a registered service-id (exact match) goes direct, via DNS** (since
   2026-12-17; 12-03..12-04 it was refused with an `HttpException`). A typo'd service-id is therefore not reported - it
   fails, if at all, as a DNS / connect error. Tests that point

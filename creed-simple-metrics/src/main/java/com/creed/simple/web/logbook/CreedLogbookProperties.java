@@ -26,7 +26,8 @@ public record CreedLogbookProperties(
         @DefaultValue("application/json") List<String> allowedContentTypes,
         @DefaultValue BodyOnError bodyOnError,
         @DefaultValue Toggle requestCondition,
-        @DefaultValue Toggle strategy) {
+        @DefaultValue Toggle strategy,
+        @DefaultValue SplunkRum splunkRum) {
 
     public CreedLogbookProperties {
         skipPaths = List.copyOf(skipPaths);
@@ -38,6 +39,16 @@ public record CreedLogbookProperties(
      * @param minimumStatus with {@code enabled}, the response body is kept only for {@code status >= minimumStatus}
      */
     public record BodyOnError(@DefaultValue("false") boolean enabled, @DefaultValue("500") int minimumStatus) {
+    }
+
+    /**
+     * {@code splunk_rum_sid=} on the Logbook lines ({@link SplunkRumSidExtractor}).
+     *
+     * @param enabled off by default: on where the frontend runs Splunk RUM
+     * @param cookie  the RUM agent's session cookie; its value is printed, {@code NA} without it
+     */
+    public record SplunkRum(@DefaultValue("false") boolean enabled,
+                            @DefaultValue("_splunk_rum_sid") String cookie) {
     }
 
     /** {@code enabled} only; on by default. */

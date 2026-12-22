@@ -150,8 +150,8 @@ logbook:
     predicate:
       exclude: []
   format:
-    style: http               # readable multi-line blocks — good for local debugging; switch to
-                               # `splunk` (single-line field=value) for production (alternatives: json, curl)
+    style: splunk              # single-line field=value (alternatives: http = readable multi-line blocks, json, curl);
+                               # `splunk` is CreedSplunkHttpLogFormatter: duration=317 ms, + splunk_rum_sid= (creed.logbook.splunk-rum)
   obfuscate:
     headers:                 # same masking set as the legacy filter
       - Authorization
@@ -161,7 +161,7 @@ logbook:
                               # WRITTEN content — the body is still fully buffered in memory up to that
                               # point (see creed.logbook.body-on-error below for the real fix)
   filter:
-    enabled: off
+    enabled: true
 
 # TomcatHttpsConfiguration (creed.https.enabled=true by default) wires the embedded
 # HTTPS listener to the SSL bundle named by `creed.https.bundle`. Outside the `cloud`
@@ -318,6 +318,12 @@ creed:
       # the content-type matches AND the status gate passes.
       enabled: false
       minimum-status: 500
+    # splunk_rum_sid=<sid> on the request and response line - SplunkRumSidExtractor + CreedSplunkHttpLogFormatter,
+    # with logbook.format.style: splunk. The value of the request's cookie `cookie` (the browser's Splunk RUM session),
+    # NA without it. An outbound call's lines show NA unless that call itself carries the cookie.
+    splunk-rum:
+      enabled: ${CREED_SPLUNK_RUM_ENABLED:true}
+      cookie: _splunk_rum_sid
   https:
     bundle: creed-partner-server
   # ===== Apache HTTP Server mod_cluster node registration =====
@@ -456,7 +462,7 @@ creed:
 # <component>-<service-id> breaker; resilience4j.circuitbreaker.instances.<that name> overrides one (created at
 # start-up, so it is listed by /actuator/circuitbreakers before its first call). Failure = exception or 5xx (4xx is the
 # caller's); duration = until response headers. Open -> CallNotPermittedException before anything is sent.
-# Meters: resilience4j_circuitbreaker_* tagged name=<breaker> (CircuitBreakerMetricsConfiguration).
+# Meters: resilience4j_circuitbreaker_* tagged name=<breaker> (resilience4j-spring-boot4's own publisher).
 # No bulkhead yet: when one comes it is per cluster, under resilience4j.bulkhead.instances.<name> (the jar is here via
 # resilience4j-micrometer, its registry empty).
 resilience4j:
@@ -474,8 +480,8 @@ resilience4j:
         automatic-transition-from-open-to-half-open-enabled: true
         # /actuator/circuitbreakerevents keeps the last N state changes / errors per breaker
         event-consumer-buffer-size: 100
-        # resilience4j's health indicator targets Boot 3's package and does not load on Boot 4; an open breaker
-        # must not take the node out of the balancer anyway
+        # an open breaker must not take the node out of the balancer: resilience4j-spring-boot4's health indicator
+        # does load on Boot 4, so this switch is what keeps it out of /actuator/health
         register-health-indicator: false
 #    instances:
 #      catalog-bulk-catalog-resource:

@@ -97,15 +97,15 @@ plain HTTP — a named `PooledHttpComponent` refuses it. The `name:https://` for
 ## Circuit breaker on camel-http (`CircuitBreakerExecHandler`, 2026-11-29)
 
 One resilience4j breaker per **component x cluster**, `<component>-<service-id>` (`http-catalog-resource`,
-`catalog-bulk-catalog-resource`), from the `CircuitBreakerRegistry` (resilience4j-spring-boot3), added by
+`catalog-bulk-catalog-resource`), from the `CircuitBreakerRegistry` (resilience4j-spring-boot4), added by
 `CamelHttpComponents.configure` with `addExecInterceptorBefore(RETRY)`: per OPERATION, retries included (hc5 retries a
 503 once — measured 8 server hits for 4 calls, 4 breaker failures). Failure = exception or 5xx (recorded as
 `DownstreamServerErrorException`, never thrown); 4xx = success. Open = `CallNotPermittedException` before anything is
 sent, no Logbook line, no `http.client.request`. Switch: `creed.camel.http.circuit-breaker.enabled`, per component
 `creed.camel.http-components.<name>.circuit-breaker.enabled`; a disabled component has no handler at all.
-- **Meters are ours** (`CircuitBreakerMetricsConfiguration` → `TaggedCircuitBreakerMetrics`): resilience4j 2.3.0's
-  metrics auto-config binds nothing on Boot 4 (orders after a Boot 3 class name, sorts first, `@ConditionalOnBean`
-  fails). `CircuitBreakerMetricsTest` pins it. Only the `name` tag — `instances.*` breakers are created without extra tags
+- **Meters are resilience4j-spring-boot4's own** (`TaggedCircuitBreakerMetricsPublisher`, `CircuitBreakerMetricsTest`).
+  Never `resilience4j-spring-boot3` on Boot 4: since 2.4.0 its `SpringBoot3Verifier` fails start-up ("only compatible
+  with Spring Boot 3.x"); 2.3.0 started but bound no meters. Only the `name` tag — `instances.*` breakers are created without extra tags
   and Prometheus rejects one meter name with two tag sets.
 - **"No alive instances" (`NoAvailableInstanceException`) bypasses it**: thrown by the route planner before the exec
   chain; deliberate (docs §4).
@@ -247,6 +247,16 @@ it (its `logbook.predicate.*` only has path/method fields). Two extension beans 
   (`/api/catalog/...`). One side only: `logbook.server.predicate.*` (Origin `REMOTE` = servlet `RemoteRequest`) /
   `logbook.client.predicate.*` (Origin `LOCAL` = hc5 `LocalRequest`), Logbook 4.2.0
   `mergeWithOriginSpecificPredicates`. Doc: `docs/logbook-production-tuning.md` 「入站 / 出站分开排除」.
+- **`splunk` style is ours** (`CreedSplunkHttpLogFormatter`, bean `creedSplunkHttpLogFormatter` under
+  `logbook.format.style: splunk`, so Logbook's `splunkHttpLogFormatter` backs off): `duration=317 ms`, and
+  `splunk_rum_sid=` after `correlation=`, moved out of the line's `attributes`. It comes from `SplunkRumSidExtractor`
+  (`AttributeExtractor` bean, `creed.logbook.splunk-rum.enabled`; replaces Logbook's `attributeExtractor`, so
+  `logbook.attribute-extractors` stops applying): cookie `_splunk_rum_sid`, else `NA`. An extractor, not a filter + MDC:
+  `extract(request, response)` gets the request for the response line, where a formatter has only `Correlation`.
+  It cannot write a `Set-Cookie` (called after the response is flushed; Logbook's response is read-only) - a cookie to
+  hand out would need a servlet filter again. Outbound lines: `NA` unless the call carries the cookie.
+  `SplunkRumSidLogbookTest` runs the real `LogbookFilter` (assert on ` splunk_rum_sid=` with the space: the printed
+  Cookie header contains `_splunk_rum_sid=` too).
 
 Output goes to a dedicated `${appName}-logbook.log` behind an `AsyncAppender` (`neverBlock=true`,
 `discardingThreshold=0`) so audit I/O never blocks the synchronous hc5 call thread. Full knob list,

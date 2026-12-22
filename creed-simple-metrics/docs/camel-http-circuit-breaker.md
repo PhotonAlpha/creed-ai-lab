@@ -2,7 +2,7 @@
 
 > 2026-11-29。代码：`config/CircuitBreakerExecHandler.java`（exec chain 里的熔断器）、`config/CamelHttpComponents.java`
 > （装配，`circuitBreakerEnabled` 按 component 开关）、`config/CamelConfig.java`（手写的组件 bean；已弃用的
-> `NamedHttpComponentRegistrar` 同样处理）、`config/CircuitBreakerMetricsConfiguration.java`
+> `NamedHttpComponentRegistrar` 同样处理）
 > （指标）。测试：`CircuitBreakerExecHandlerTest`（真实 Camel + camel-http + 本地 HTTP 服务器）、`CircuitBreakerMetricsTest`
 > （Boot 4 真实的指标自动配置）。resilience4j **2.3.0**（Spring Cloud BOM），httpclient5 **5.6.4**。
 > 暂不做 bulkhead：以后只对部分 cluster 开启，放在 `resilience4j.bulkhead.instances.<name>`。
@@ -109,12 +109,11 @@ Splunk：`creed-common-metrics` 的 `ActuatorMetricsLogger` 每个周期（`cree
 `actuator-metrics metric=resilience4j_circuitbreaker_state application=creed-simple-metrics name=http-catalog-resource state=open value=1.0`；
 状态只打当前那一个。查询：`metric=resilience4j_circuitbreaker_state value=1 | stats latest(state) by name`。
 
-**这些指标是 `CircuitBreakerMetricsConfiguration` 绑的，不是 resilience4j 自带的。** resilience4j-spring-boot3 2.3.0 的
-`CircuitBreakerMetricsAutoConfiguration` 在 Boot 4 上什么都不绑：它排在 Boot 3 的
-`org.springframework.boot.actuate.autoconfigure.metrics.MetricsAutoConfiguration` 之后，这个类在 Boot 4 里搬走了，
-排序被忽略，它按字母序排在前面（`io.github…` < `org.springframework…`），`@ConditionalOnBean(MeterRegistry)` 判断时还没有
-registry。不报错，没有指标。`CircuitBreakerMetricsTest#resilience4jsOwnMetricsConfigurationBindsNothingOnBoot4` 固定了这个
-事实 —— resilience4j 支持 Boot 4 后它会失败，届时删掉我们自己的 binder。
+**这些指标是 resilience4j-spring-boot4 自己的 `CircuitBreakerMetricsAutoConfiguration`（`TaggedCircuitBreakerMetricsPublisher`）绑的。**
+它排在 Boot 4 的 `MetricsAutoConfiguration` 之后，并监听 registry 的事件，所以第一次调用时才创建的 breaker 也会有指标
+（`CircuitBreakerMetricsTest`）。以前用的 resilience4j-spring-boot3 2.3.0 在 Boot 4 上什么都不绑，需要我们自己的
+`CircuitBreakerMetricsConfiguration`；2.4.0 的 spring-boot3 模块在 Boot 4 上直接启动失败（`SpringBoot3Verifier`），
+2026-12-23 换成 boot4 模块后删掉了那个 binder。
 
 `TaggedCircuitBreakerMetrics` 监听 registry 的新增事件，所以第一次调用时才创建的熔断器也有指标。
 只有 `name` 一个标签（池指标是 `httpclient=camelHttpPool-<name>`）：没有加 `component` / `cluster` 标签，因为
