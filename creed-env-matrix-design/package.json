@@ -14,7 +14,8 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b --force",
-    "test:json-schema": "node --test \"src/common/jsonSchema/*.test.mts\" \"src/pages/JsonSchema/*.test.mts\""
+    "test:json-schema": "node --test \"src/common/jsonSchema/*.test.mts\" \"src/pages/JsonSchema/*.test.mts\"",
+    "test:dep-diff": "node --test \"src/pages/DependencyDiff/*.test.mts\""
   },
   "engines": {
     "node": ">=22.9"

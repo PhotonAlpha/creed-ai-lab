@@ -42,6 +42,11 @@ interface TopologyGraphProps {
   emptyText: string;
   /** Sub-label for a placeholder node, e.g. "no endpoints recorded". */
   placeholderText: string;
+  /**
+   * Take the height of a flex-column parent instead of the fixed `CANVAS_HEIGHT` - the page's full-page mode.
+   * The `ResizeObserver` below re-fits the graph when this flips, so nothing else has to.
+   */
+  fill?: boolean;
 }
 
 export function TopologyGraph({
@@ -55,6 +60,7 @@ export function TopologyGraph({
   loading,
   emptyText,
   placeholderText,
+  fill = false,
 }: TopologyGraphProps) {
   const { token } = theme.useToken();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -396,6 +402,9 @@ export function TopologyGraph({
       const size = `${container.clientWidth}x${container.clientHeight}`;
       if (size === last) return;
       last = size;
+      // `autoResize` only listens to the *window*'s resize event: a container that grows on its own (full-page
+      // mode, a sider collapsing) kept the old canvas size, and fit-to-view centred the graph in that stale box.
+      graphRef.current?.resize(container.clientWidth, container.clientHeight);
       void fitToView();
     });
     observer.observe(container);
@@ -491,7 +500,9 @@ export function TopologyGraph({
   const isEmpty = model.nodes.length === 0;
 
   return (
-    <div style={{ position: 'relative', width: '100%', height: CANVAS_HEIGHT }}>
+    <div
+      style={{ position: 'relative', width: '100%', ...(fill ? { flex: 1, minHeight: 0 } : { height: CANVAS_HEIGHT }) }}
+    >
       {/* G6's own canvas pointerleave can be missed when an element moves out from under a
           stationary cursor; the DOM one always fires. */}
       <div

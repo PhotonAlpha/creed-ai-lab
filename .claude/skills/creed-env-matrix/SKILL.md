@@ -488,6 +488,12 @@ forty endpoints is ~3000px wide and fit-to-view kills the labels.
   the graph came up looking permanently dimmed.
 - **Fit-to-view needs a frame.** ProCard is still sizing its body on first paint; a fit measured
   then leaves the graph half out of view. `requestAnimationFrame` + a `ResizeObserver` re-fit.
+- **`autoResize` only follows the *window*.** G6 5.1.1 listens to `window` `resize`; a container that grows by
+  itself (the page's full-page mode) kept the old canvas size and fit-to-view centred the graph in that stale box.
+  The `ResizeObserver` calls `graph.resize(w, h)` before fitting.
+- **Full page = a fixed layer + fullscreen on `<html>`, never `requestFullscreen` on the graph's element**: antd
+  portals Select / Tooltip / Modal into `body`, outside a fullscreened element, where they open invisibly. The
+  layer sits at z-index 999 (under modals and popups). Esc: an open dialog takes the first one.
 - **A custom node must fade its own shapes.** `Rect` subclass shapes appended in `render` ignore the
   node's `opacity`, so the card washed out while its text stayed crisp.
 - **Gate zoom behind Ctrl.** Plain wheel-to-zoom swallows the page scroll on a page with a filter
@@ -516,6 +522,21 @@ forty endpoints is ~3000px wide and fit-to-view kills the labels.
 Colours come from `theme.useToken()` via `palette.ts`, not literals: G6 renders to canvas and shares
 nothing with antd's CSS variables. That is the same token bridge `index.css` makes for matrix cells,
 in the other direction.
+
+## Dependency diff (`pages/DependencyDiff`, `/dependency-diff`)
+
+Two `creed-dep-report` files (`.support/legacy-upgrade/dep-report.sh`, resolved `mvn dependency:list` → JSON)
+compared side by side, all in the browser - no backend, no mock route. Rules in the README section.
+
+- **Similarity is a weighted token Jaccard** (artifactId 70 %, groupId 30 %, artifactId ≥ 0.5, total ≥ 0.6), after
+  javax → jakarta, `jaxb` → `xml bind`, glued versions stripped (`http4` → `http`) and `jdk15on` dropped.
+  `spring` / `boot` / `api` weigh a quarter: at full weight `starter-json` ≈ `starter-actuator`; dropped altogether,
+  `camel-spring-boot` shrinks to `camel` and matches `camel-api`. `starter` keeps full weight (camel-core ≠
+  camel-core-starter). Renames no token can see go in `KNOWN_RENAMES`.
+- Pairing is greedy best-first, each side once; ties alphabetical. "Not a match" stores the pair id and the left
+  side moves on to its next candidate.
+- Marks are keyed by `project.name:label` of both sides, not by file - a regenerated report keeps them.
+- `diff.ts` imports nothing, so `npm run test:dep-diff` runs it under plain node.
 
 ## Mock API (`server/index.js`)
 

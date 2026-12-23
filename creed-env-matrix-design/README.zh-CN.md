@@ -97,6 +97,7 @@ VITE_API_TARGET=http://localhost:3001 npm run dev
 | `npm run package:bff` | 把 `dist/` 和 BFF 复制到 `release/env-matrix-bff/`，只安装 `pg` —— 见 [DEPLOY.zh-CN.md](./DEPLOY.zh-CN.md) |
 | `npm run test:server` | 用 `node --test` 跑 Splunk 会话代理的测试（`server/**/*.test.js`） |
 | `npm run test:json-schema` | 用 `node --test` 跑 JSON Schema 工具的测试（`src/common/jsonSchema`、`src/pages/JsonSchema`） |
+| `npm run test:dep-diff` | 用 `node --test` 跑依赖对比的测试（`src/pages/DependencyDiff`） |
 | `npm run build` | 类型检查并产出 `dist/` |
 | `npm run typecheck` | 仅做类型检查 |
 
@@ -195,6 +196,8 @@ Mock 服务器移植了 Java 的 `String.hashCode` 实现，因此在相同种�
 | 灰虚线 | 两个 endpoint 落在同一个 `host` 上 | 由 `/endpoints` 推导 |
 | 蓝点线 | 两个主机名解析到同一个 `ip` | 由 `/endpoints` 推导 |
 | 红虚线 | 同一个 `host:port` 或 `ip:port` 被占用两次 | `/conflicts` |
+
+**整页显示**（工具栏「适应画布」右侧）把图和右侧详情铺满整个窗口，并请求浏览器全屏；按 Esc 或再点一次按钮退出（有对话框打开时第一次 Esc 先关对话框）。
 
 **箭头是声明出来的数据,不是观测到的。** `env_endpoint` 记录的是地址,没有任何一列表达「A 调用 B」。
 连接关系有自己的表,在 **配置编辑 → Release 拓扑** 页维护。
@@ -673,6 +676,28 @@ JSON Pointer 的解析与解引用、覆盖五个版本全部子 schema 位置�
 `format` 默认只是注解，写错的日期也会通过。不是合法 JSON 时判为不合法，并给出行号和列号（重复的键也算）。schema 本身无法使用时 —— 不是 JSON、
 有**任何一处**无法解析的 `$ref`（事先整体检查，而不只检查实例走到的分支）、未知的 `$schema` —— 返回 422，显示在编辑器上方。
 指向其他文档的 `$ref` 一律不加载（既不走网络，也不读 classpath）。mock 返回 `501`：校验需要 Java 后端。
+
+### 依赖对比（`/dependency-diff`）
+
+把一个工程升级前后（JDK 11 分支 vs JDK 21 分支）Maven 实际解析到的依赖左右对比。全部在浏览器中完成：没有后端，文件不会上传。
+
+1. 用 `.support/legacy-upgrade/dep-report.sh`（仓库根目录）给两边各生成一份报告 —— 把 `mvn dependency:list` 转成
+   JSON（`format: creed-dep-report`，`version: 1`）。读的是 Maven **最终解析**的版本（BOM、依赖调解、排除都已生效），
+   所以 BOM 升级带动的二十个传递依赖在这里能看到，在 pom diff 里看不到。老分支一般要用它自己的 JDK：
+   `--java-home tools/jdk/jdk-11`。其他选项见脚本开头（`--scope`、`--pl`、兄弟模块没 install 时 `--phase compile`、`--mvn-arg`）。
+2. 把两个文件分别拖到「升级前」/「升级后」卡片上（存 `localStorage`；⇄ 交换两边）。
+3. 表格左边是旧坐标 + 版本，右边是新坐标 + 版本，每个 `groupId:artifactId[:classifier]` 一行：
+
+| 状态 | 含义 |
+|---|---|
+| 疑似改名 | 左边删除、右边新增，而两者看起来是同一个库：javax → jakarta、group 搬家（`org.apache.camel` → `org.apache.camel.springboot`）、粘在名字上的版本号（`camel-http4` → `camel-http`、`httpclient` → `httpclient5`），或已知改名（`mysql-connector-java` → `mysql-connector-j`、Boot 4 的 `starter-web` → `starter-webmvc` 等）。分数 = artifactId（70%）与 groupId（30%）的加权词元相似度，阈值 60%；按分数从高到低配对，每边只用一次 |
+| 降级 / 升级 / 变化 | 坐标相同、版本不同；「变化」= 最高版本相同但版本集合不同（两个模块解析到两个版本） |
+| 删除 / 新增 | 另一边没有对应项 |
+| 未变 | 版本相同 |
+
+疑似改名的一对中，不同的部分用警告色显示。**已确认**表示这一行已审核；**不是同一个库**把疑似的一对拆开，分别算作删除和新增
+（左边的库可能接着和下一个候选配对）。两种标记按报告对保存 —— 两边各自的项目名 + 标签，所以修完再跑一次脚本，标记还在。
+「导出结果」下载整份对比和标记（`format: creed-dep-diff`）。逻辑在 `src/pages/DependencyDiff/diff.ts`，测试 `npm run test:dep-diff`。
 
 ## 6. API
 

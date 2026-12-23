@@ -85,6 +85,24 @@ upgrade: baseline - develop builds on JDK 11
 > javac 21 在 `for (x : y instanceof T t ? t : …)` 这种写法上会崩溃（本仓库根 pom 因此用 JDK 25 构建）。被升级的工程
 > 如果碰到同样的 javac 崩溃，段 3 设 `JDK21_HOME=<jdk-25>` 即可（目标字节码仍是 `java.version` 21）。
 
+### 3a. 升级前后的依赖对比：`dep-report.sh`
+
+每边跑一次，得到一份 JSON（`mvn dependency:list` 解析结果，不是 pom 声明），再在 env-matrix 前端的
+「依赖对比」页（`/dependency-diff`）左右对比、把疑似改名的一对逐个标记为已确认：
+
+```bash
+.support/legacy-upgrade/dep-report.sh --repo <repo> --java-home /Users/ethan/Desktop/workspace/tools/jdk/jdk-11 \
+    --label "JDK 11" -o tmp/dep-old.json                  # 源分支，用它自己的 JDK
+.support/legacy-upgrade/dep-report.sh --repo <repo>-upgrade --label "JDK 21" -o tmp/dep-new.json
+```
+
+- 默认 `--scope runtime`（compile + runtime，即随应用发布的）；`test` = 所有 scope。
+- `maven-dependency-plugin` 固定用 3.8.1（老工程的 pluginManagement 可能钉着 2.x，输出格式不同）。
+- 兄弟模块没 install 时 Maven 在 reactor 里解析不到它们：加 `--phase compile`。
+- Maven 日志在 `<output>.log`；同一个 jar 在两个模块解析成两个版本时是两条记录，页面显示为「变化」。
+- 2026-12-24 用 `fixture/`（JDK 11，57 个依赖）对 `creed-simple-metrics`（236 个）验证：javax → jakarta、Camel group 搬家、
+  `camel-http4` → `camel-http`、HttpClient 4 → 5 都被配成疑似改名，无误配。
+
 ## 4. 每段做了什么（`rewrite.yml`）
 
 ### 段 1 `com.creed.upgrade.Stage1`（顺序有讲究）

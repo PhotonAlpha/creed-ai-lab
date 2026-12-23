@@ -18,6 +18,7 @@ import {
   KeyOutlined,
   LinkOutlined,
   LockOutlined,
+  PartitionOutlined,
   SafetyOutlined,
   SettingOutlined,
   SwapOutlined,
@@ -34,6 +35,7 @@ import { AesPage } from './pages/Aes';
 import { VeracodePage } from './pages/Veracode';
 import { ReportTemplatesPage } from './pages/Veracode/templates';
 import { MigrationRiskPage } from './pages/MigrationRisk';
+import { DependencyDiffPage } from './pages/DependencyDiff';
 import { InstallPage } from './pages/Ccrg/Install';
 import { PromptPage } from './pages/Ccrg/Prompt';
 import { ComparisonPage } from './pages/Ccrg/Comparison';
@@ -103,6 +105,7 @@ export function App() {
             { path: '/veracode-templates', name: t('nav.veracodeTemplates'), icon: <FileExcelOutlined /> },
             { path: '/migration-risk', name: t('nav.migrationRisk'), icon: <BranchesOutlined /> },
             { path: '/json-schema', name: t('nav.jsonSchema'), icon: <FunctionOutlined /> },
+            { path: '/dependency-diff', name: t('nav.depDiff'), icon: <PartitionOutlined /> },
             {
               // The old ccrg-tool-ui (Vue), migrated; backend is ccrg-tool-starter behind /api/ccrg.
               path: '/ccrg',
@@ -139,6 +142,7 @@ export function App() {
           <Route path="/veracode" element={<VeracodePage />} />
           <Route path="/veracode-templates" element={<ReportTemplatesPage />} />
           <Route path="/migration-risk" element={<MigrationRiskPage />} />
+          <Route path="/dependency-diff" element={<DependencyDiffPage />} />
           <Route
             path="/json-schema"
             element={<Suspense fallback={<Spin style={{ display: 'block', margin: '96px auto' }} />}><JsonSchemaPage /></Suspense>}

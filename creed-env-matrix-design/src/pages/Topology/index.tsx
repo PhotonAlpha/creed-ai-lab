@@ -15,7 +15,13 @@ import {
   Typography,
   theme,
 } from 'antd';
-import { ApartmentOutlined, CompressOutlined, ReloadOutlined } from '@ant-design/icons';
+import {
+  ApartmentOutlined,
+  CompressOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
+  ReloadOutlined,
+} from '@ant-design/icons';
 import { Select } from 'antd';
 import { FilterBar } from '../../components/FilterBar';
 import { useDimensions } from '../../hooks/useDimensions';
@@ -85,6 +91,43 @@ export function TopologyPage() {
   const [fitSignal, setFitSignal] = useState(0);
   const [customOpen, setCustomOpen] = useState(false);
   const [savingLayout, setSavingLayout] = useState(false);
+  const [fullPage, setFullPage] = useState(false);
+
+  /**
+   * Full-page mode: the graph and its detail panel cover the whole window (a fixed layer over ProLayout), and the
+   * browser goes full screen when it allows it.
+   *
+   * The fixed layer is what makes it work, not the Fullscreen API on the graph's own element: antd portals every
+   * popup (Select, Tooltip, the layer editor's Modal) into `document.body`, outside a fullscreened element, where
+   * they would open invisibly. Fullscreening `<html>` keeps `body` on screen. Esc leaves either way - the browser's
+   * own Esc ends full screen first, and `fullscreenchange` follows it out.
+   */
+  const enterFullPage = useCallback(() => {
+    setFullPage(true);
+    document.documentElement.requestFullscreen?.().catch(() => {
+      // refused (no user gesture, iframe policy): the fixed layer alone still fills the window
+    });
+  }, []);
+  const exitFullPage = useCallback(() => {
+    setFullPage(false);
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    if (!fullPage) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      // an open Select / Modal handles its own Esc first
+      if (e.key === 'Escape' && !e.defaultPrevented) exitFullPage();
+    };
+    const onFullscreen = () => {
+      if (!document.fullscreenElement) setFullPage(false);
+    };
+    window.addEventListener('keydown', onKey);
+    document.addEventListener('fullscreenchange', onFullscreen);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('fullscreenchange', onFullscreen);
+    };
+  }, [fullPage, exitFullPage]);
 
   /**
    * How to draw the graph — orientation and the app-system boxes, remembered in `localStorage`.
@@ -385,123 +428,154 @@ export function TopologyPage() {
           />
         )}
 
-        <Row gutter={[12, 12]}>
-          <Col xs={24} lg={18}>
-            <ProCard
-              size="small"
-              bordered
-              bodyStyle={{ padding: 0 }}
-              title={
-                <Space size="middle" wrap>
-                  <Segmented<TopologyLayout>
-                    size="small"
-                    value={layout}
-                    onChange={(value) => setView({ layout: value })}
-                    options={(['layered', 'cluster'] as const).map((value) => ({
-                      value,
-                      label: t(`topology.layout.${value}` as MessageKey),
-                    }))}
-                  />
-                  {/* Orientation only moves the layered view: the clustered one has no flow axis to
-                      point anywhere, so the control would do nothing there. */}
-                  {layout === 'layered' && (
-                    <Segmented<Orientation>
+        <div
+          style={
+            fullPage
+              ? {
+                  position: 'fixed',
+                  inset: 0,
+                  // under antd's popups (1050) and modals (1000, portalled later), over ProLayout's header
+                  zIndex: 999,
+                  padding: 12,
+                  background: token.colorBgLayout,
+                  display: 'flex',
+                  flexDirection: 'column',
+                }
+              : undefined
+          }
+        >
+          <Row gutter={[12, 12]} style={fullPage ? { flex: 1, minHeight: 0 } : undefined}>
+            <Col xs={24} lg={18} style={fullPage ? { height: '100%' } : undefined}>
+              <ProCard
+                size="small"
+                bordered
+                style={fullPage ? { height: '100%', display: 'flex', flexDirection: 'column' } : undefined}
+                bodyStyle={
+                  fullPage
+                    ? { padding: 0, flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }
+                    : { padding: 0 }
+                }
+                title={
+                  <Space size="middle" wrap>
+                    <Segmented<TopologyLayout>
                       size="small"
-                      value={orientation}
-                      onChange={(value) => setView({ orientation: value })}
-                      options={ORIENTATIONS.map((value) => ({
+                      value={layout}
+                      onChange={(value) => setView({ layout: value })}
+                      options={(['layered', 'cluster'] as const).map((value) => ({
                         value,
-                        label: (
-                          <Tooltip title={t(`topology.orientation.${value}` as MessageKey)}>
-                            <span style={{ padding: '0 2px' }}>{ORIENTATION_ARROWS[value]}</span>
-                          </Tooltip>
-                        ),
+                        label: t(`topology.layout.${value}` as MessageKey),
                       }))}
                     />
-                  )}
-                  <Space size={6}>
-                    <Switch
+                    {/* Orientation only moves the layered view: the clustered one has no flow axis to
+                        point anywhere, so the control would do nothing there. */}
+                    {layout === 'layered' && (
+                      <Segmented<Orientation>
+                        size="small"
+                        value={orientation}
+                        onChange={(value) => setView({ orientation: value })}
+                        options={ORIENTATIONS.map((value) => ({
+                          value,
+                          label: (
+                            <Tooltip title={t(`topology.orientation.${value}` as MessageKey)}>
+                              <span style={{ padding: '0 2px' }}>{ORIENTATION_ARROWS[value]}</span>
+                            </Tooltip>
+                          ),
+                        }))}
+                      />
+                    )}
+                    <Space size={6}>
+                      <Switch
+                        size="small"
+                        checked={groupByApp}
+                        onChange={(checked) => setView({ groupByApp: checked })}
+                      />
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {t('topology.groupByApp')}
+                      </Typography.Text>
+                    </Space>
+                    <Button
                       size="small"
-                      checked={groupByApp}
-                      onChange={(checked) => setView({ groupByApp: checked })}
-                    />
+                      icon={<ApartmentOutlined />}
+                      onClick={() => setCustomOpen(true)}
+                      disabled={model.combos.length === 0}
+                    >
+                      {t('topology.custom')}
+                    </Button>
+                    <Button
+                      size="small"
+                      icon={<CompressOutlined />}
+                      onClick={() => setFitSignal((n) => n + 1)}
+                    >
+                      {t('topology.fit')}
+                    </Button>
+                    <Button
+                      size="small"
+                      type={fullPage ? 'primary' : 'default'}
+                      icon={fullPage ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                      onClick={fullPage ? exitFullPage : enterFullPage}
+                    >
+                      {fullPage ? t('topology.exitFullscreen') : t('topology.fullscreen')}
+                    </Button>
                     <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                      {t('topology.groupByApp')}
+                      {t('topology.links')}
                     </Typography.Text>
-                  </Space>
-                  <Button
-                    size="small"
-                    icon={<ApartmentOutlined />}
-                    onClick={() => setCustomOpen(true)}
-                    disabled={model.combos.length === 0}
-                  >
-                    {t('topology.custom')}
-                  </Button>
-                  <Button
-                    size="small"
-                    icon={<CompressOutlined />}
-                    onClick={() => setFitSignal((n) => n + 1)}
-                  >
-                    {t('topology.fit')}
-                  </Button>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {t('topology.links')}
-                  </Typography.Text>
-                  <Space size={4} wrap>
-                    {EDGE_KINDS.map((kind) => (
-                      <Tag
-                        key={kind}
-                        bordered={false}
-                        onClick={() => setVisibleKinds((prev) => ({ ...prev, [kind]: !prev[kind] }))}
-                        style={{
-                          cursor: 'pointer',
-                          opacity: visibleKinds[kind] ? 1 : 0.4,
-                          userSelect: 'none',
-                          marginInlineEnd: 0,
-                        }}
-                      >
-                        <span
+                    <Space size={4} wrap>
+                      {EDGE_KINDS.map((kind) => (
+                        <Tag
+                          key={kind}
+                          bordered={false}
+                          onClick={() => setVisibleKinds((prev) => ({ ...prev, [kind]: !prev[kind] }))}
                           style={{
-                            display: 'inline-block',
-                            width: 10,
-                            height: 2,
-                            marginInlineEnd: 6,
-                            verticalAlign: 'middle',
-                            background: kindColors[kind],
+                            cursor: 'pointer',
+                            opacity: visibleKinds[kind] ? 1 : 0.4,
+                            userSelect: 'none',
+                            marginInlineEnd: 0,
                           }}
-                        />
-                        {t(`topology.link.${kind}` as MessageKey)} · {model.counts[kind]}
-                      </Tag>
-                    ))}
+                        >
+                          <span
+                            style={{
+                              display: 'inline-block',
+                              width: 10,
+                              height: 2,
+                              marginInlineEnd: 6,
+                              verticalAlign: 'middle',
+                              background: kindColors[kind],
+                            }}
+                          />
+                          {t(`topology.link.${kind}` as MessageKey)} · {model.counts[kind]}
+                        </Tag>
+                      ))}
+                    </Space>
                   </Space>
-                </Space>
-              }
-            >
-              <TopologyGraph
-                model={model}
-                layout={layout}
-                groupByApp={groupByApp}
-                visibleKinds={visibleKinds}
-                selectedId={selectedId}
-                onSelect={setSelectedId}
-                fitSignal={fitSignal}
-                loading={loading}
-                emptyText={t('topology.empty')}
-                placeholderText={t('topology.placeholderNode')}
-              />
-              <div style={{ padding: '8px 12px', borderTop: `1px solid ${token.colorSplit}` }}>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {t('topology.hint')}
-                </Typography.Text>
-              </div>
-            </ProCard>
-          </Col>
-          <Col xs={24} lg={6}>
-            <ProCard size="small" bordered title={t('topology.detail.title')}>
-              <NodeDetail model={model} selectedId={selectedId} kindColors={kindColors} />
-            </ProCard>
-          </Col>
-        </Row>
+                }
+              >
+                <TopologyGraph
+                  model={model}
+                  layout={layout}
+                  groupByApp={groupByApp}
+                  visibleKinds={visibleKinds}
+                  selectedId={selectedId}
+                  onSelect={setSelectedId}
+                  fitSignal={fitSignal}
+                  loading={loading}
+                  emptyText={t('topology.empty')}
+                  placeholderText={t('topology.placeholderNode')}
+                  fill={fullPage}
+                />
+                <div style={{ padding: '8px 12px', borderTop: `1px solid ${token.colorSplit}` }}>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {t('topology.hint')}
+                  </Typography.Text>
+                </div>
+              </ProCard>
+            </Col>
+            <Col xs={24} lg={6} style={fullPage ? { height: '100%', overflow: 'auto' } : undefined}>
+              <ProCard size="small" bordered title={t('topology.detail.title')}>
+                <NodeDetail model={model} selectedId={selectedId} kindColors={kindColors} />
+              </ProCard>
+            </Col>
+          </Row>
+        </div>
       </Space>
 
       <LayerEditorModal

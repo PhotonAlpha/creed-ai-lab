@@ -81,7 +81,8 @@ endpoint 的切面，这个缺口正是本工具要暴露的。
 │   │   ├── Veracode     # Veracode 报告分析（/veracode，后端 creed-resource-veracode）
 │   │   ├── MigrationRisk # 迁移同步风险（/migration-risk，后端 creed-resource-migration-risk）
 │   │   ├── Ccrg         # CCRG 比较工具（/ccrg/*，迁移自 ccrg-tool-ui，后端 ccrg-tool-starter）
-│   │   └── JsonSchema   # JSON Schema 工具（/json-schema，校验在 creed-resource-env-matrix）
+│   │   ├── JsonSchema   # JSON Schema 工具（/json-schema，校验在 creed-resource-env-matrix）
+│   │   └── DependencyDiff # 依赖对比（/dependency-diff，纯前端，报告由 .support/legacy-upgrade/dep-report.sh 生成）
 │   ├── common/
 │   │   └── jsonSchema/  # JSON Schema 通用代码：版本、JSON Pointer、子 schema 遍历、版本转换（生成与校验共用）
 │   └── api/             # 前端 API 封装
@@ -122,6 +123,7 @@ endpoint 的切面，这个缺口正是本工具要暴露的。
   只有布局/方向/分组这类**不改变图的含义**的偏好留在 `localStorage`。
 - 配置编辑页的参与者表单不编辑这两个字段，但保存时必须原样带上 —— 该保存对整个 release 具有权威性。
 - 图库为 `@antv/g6` 5.x；两种布局的坐标均由 `buildGraph.ts` 自行计算，不使用 G6 内置布局。
+- 「整页显示」按钮：图和详情面板以 fixed 图层铺满窗口，并对 `<html>` 请求全屏（不能对图自身元素全屏 —— antd 的弹层挂在 `body` 上，会看不见）；Esc 退出。
 
 ### 5.3 配置编辑页（`/config`）
 - 表格化展示全部 endpoint，支持增、删、改。
@@ -303,6 +305,11 @@ endpoint 的切面，这个缺口正是本工具要暴露的。
   测试：`npm run test:json-schema`（node:test，无需额外依赖）。
 - Monaco 本地打包（不走 CDN），页面懒加载；编辑内容存 sessionStorage。
 
+### 5.10 依赖对比（`/dependency-diff`）
+- 两份 `creed-dep-report` JSON（`.support/legacy-upgrade/dep-report.sh` = `mvn dependency:list` 的解析结果）左右对比：升级 / 降级 / 删除 / 新增 / 疑似改名（javax → jakarta、group 搬家、已知改名表）。
+- 纯前端，文件不上传；疑似改名可人工「已确认」或「不是同一个库」（拆开），标记按报告对存 localStorage，可导出。
+- 规则见 `README.md` / `README.zh-CN.md` 的「依赖对比」一节，逻辑在 `pages/DependencyDiff/diff.ts`（`npm run test:dep-diff`）。
+
 ## 6. 命令
 
 ```bash
@@ -314,6 +321,7 @@ VITE_API_TARGET=http://localhost:3001 npm run dev  # 让 UI 连 dev profile（Sp
 npm run bff                                        # BFF（:3002）：dist/ + Splunk + /api 代理
 npm run test:server                                # Splunk 会话代理的 node:test 测试
 npm run test:json-schema                           # JSON Schema 工具的 node:test 测试（通用代码 + 生成器）
+npm run test:dep-diff                              # 依赖对比的 node:test 测试
 npm run build && npm run package:bff              # 部署包 release/env-matrix-bff/（详见 DEPLOY.zh-CN.md）
 ```
 

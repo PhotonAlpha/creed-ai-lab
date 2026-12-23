@@ -101,6 +101,7 @@ sets both targets to the mock.
 | `npm run package:bff` | Copy `dist/` + the BFF into `release/env-matrix-bff/` with only `pg` installed — see [DEPLOY.md](./DEPLOY.md) |
 | `npm run test:server` | `node --test` for the Splunk broker (`server/**/*.test.js`) |
 | `npm run test:json-schema` | `node --test` for the JSON Schema tool (`src/common/jsonSchema`, `src/pages/JsonSchema`) |
+| `npm run test:dep-diff` | `node --test` for the dependency diff (`src/pages/DependencyDiff`) |
 | `npm run build` | Type-check and produce `dist/` |
 | `npm run typecheck` | Types only |
 
@@ -209,6 +210,9 @@ Four kinds of line, each toggleable from the toolbar:
 | Grey dashes | two endpoints answer on the same `host` | derived from `/endpoints` |
 | Blue dots | two hostnames resolve to the same `ip` | derived from `/endpoints` |
 | Red dashes | the same `host:port` or `ip:port` is claimed twice | `/conflicts` |
+
+**Full page** (toolbar, beside *Fit*) lays the graph and its detail panel over the whole window and asks the browser for
+full screen; Esc or the same button leaves (an open dialog takes the first Esc).
 
 **The arrows are declared data, not observed.** `env_endpoint` records addresses; no column anywhere
 says "A calls B". The wiring lives in its own tables, edited on the **Configuration → Release
@@ -810,6 +814,33 @@ passes. JSON that is not JSON is an invalid verdict with a line and column (a du
 cannot be used — not JSON, a `$ref` that does not resolve *anywhere in it* (checked up front, not only where the
 instance goes), an unknown `$schema` — is a 422 shown above the editors. No `$ref` to another document is ever
 fetched, over the network or off the classpath. The mock answers `501`: validation needs the Java backend.
+
+### Dependency diff (`/dependency-diff`)
+
+Resolved Maven dependencies of a project before and after an upgrade (JDK 11 branch vs JDK 21 branch), side by
+side. Purely in the browser: no backend, the files are never uploaded.
+
+1. One report per side with `.support/legacy-upgrade/dep-report.sh` (repo root) — `mvn dependency:list` turned into
+   JSON (`format: creed-dep-report`, `version: 1`). It reads what Maven **resolved** (BOMs, mediation, exclusions),
+   so a BOM bump that moves twenty transitive jars shows up here and nowhere in a pom diff. The old branch usually
+   needs its own JDK: `--java-home tools/jdk/jdk-11`. Options in the script's header (`--scope`, `--pl`, `--phase
+   compile` when sibling modules are not installed, `--mvn-arg`).
+2. Drop the two files on the *Before* / *After* cards (kept in `localStorage`; ⇄ swaps them).
+3. The table puts the old coordinate + version on the left and the new on the right, one row per
+   `groupId:artifactId[:classifier]`:
+
+| Status | Meaning |
+|---|---|
+| Suspected rename | removed on the left and added on the right, and the two look like one library: javax → jakarta, a moved group (`org.apache.camel` → `org.apache.camel.springboot`), a glued version (`camel-http4` → `camel-http`, `httpclient` → `httpclient5`), or a known rename (`mysql-connector-java` → `mysql-connector-j`, Boot 4's `starter-web` → `starter-webmvc`, …). Score = weighted token similarity of artifactId (70 %) and groupId (30 %), threshold 60 %; pairs taken best first, each side once |
+| Downgraded / Upgraded / Changed | same coordinate, other version(s); *changed* = same highest version but another set (two versions in two modules) |
+| Removed / Added | no counterpart |
+| Unchanged | same versions |
+
+The part of a suspected pair that differs is drawn in the warning colour. **Resolved** marks a row reviewed;
+**Not a match** splits a suspected pair into a removed and an added library (the left one may then pair with its
+next candidate). Both marks are stored per pair of reports — project name + label of each side, so re-running the
+script after another fix keeps them. *Export result* downloads the whole comparison with the marks
+(`format: creed-dep-diff`). The logic is `src/pages/DependencyDiff/diff.ts`, tested by `npm run test:dep-diff`.
 
 ## 6. API
 
