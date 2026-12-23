@@ -335,14 +335,36 @@ the importer, so it only ADDS keys), own pool `tutorialTaskPool`, own docs `docs
 - **Servlet REST binding ignores multipart** → API-8's `multipartAttachmentProcessor` step (see HANDOFF).
 - **`ArtisanHeaders` is a `HttpRequestValues.Processor`** on the proxy factory (2026-12-15; a RestClient interceptor
   while on Framework 6.2): it sees the interface `Method`, so per-method headers need no URL matching.
-- **Bearer relay: `@RelayBearerToken` methods only (`listUser`), from the servlet request, not the Exchange**
-  (`ArtisanHeaders.inboundBearer`, `RequestContextHolder`):
-  `inbound-denied` strips `Authorization` from the Exchange on purpose (echo). Request thread only - a pool-thread call
-  sends no token; keep `Authorization` in `creed.header-whitelist.request` (the holder sees the filtered request).
+- **Bearer relay: `@RelayBearerToken` methods only (`listUser`), the request's EFFECTIVE token**
+  (`ArtisanHeaders.effectiveBearer`, 2026-12-21): the exchange's safe-copy property (`BearerTokenRoutePolicyFactory`,
+  any thread) → the request attribute of `BearerRefreshFilter` → the request's own header (`RequestContextHolder`, request
+  thread). Never from the Exchange's headers: `inbound-denied` strips `Authorization` on purpose (echo). Keep
+  `Authorization` in `creed.header-whitelist.request` for the header fallback. See "Bearer refresh + relay".
 - Trace: the module's local-baggage trace id, not the original's camel-observation/W3C one — the mock
   sees a new trace id (by design); pool threads keep it via the TaskDecorator.
 - Parity check method worth reusing: run the original jar on another port and diff JSON field by field
   with volatile keys masked (`docs/camel-tutorial/scripts/parity-check.py`).
+
+## Bearer refresh + relay (`BearerRefreshFilter` → `BearerTokenRoutePolicyFactory` → `bearerRelay`, 2026-12-21)
+
+Asked for: every downstream call of a request sends the refreshed token. **Rule: refresh once, outermost; one copy of
+the effective token; `Authorization` written only by the outbound step** - don't put it in an exchange header, a request
+wrapper or `RequestContextHolder`-only code (each was discussed and rejected: echo into the response, sent to every
+`<to>`, lost on `removeHeaders`, invisible to pool threads / to the holder, which `RequestContextFilter` binds at -105).
+- `BearerRefreshFilter` (`/camel/*`, `HIGHEST_PRECEDENCE + 5`, `creed.bearer-refresh.enabled`): `JwtRefresher.verify(
+  ACCESS)`; due → fresh token + `X-Refreshed-Access-Token` / `-Expires-In` **before the chain** (a committed response
+  drops headers silently - `isCommitted()` WARN stays as the guard). Effective token → request attribute. Foreign /
+  invalid tokens pass unchanged: it refreshes, it does not authenticate - don't make it reject without asking.
+  Outside the header whitelist on purpose: its response wrapper would drop the refresh headers.
+- `BearerTokenRoutePolicyFactory`: safe-copy property from the `HttpMessage`'s request (not the holder, not a
+  thread-local), `servlet:` + "already stored" guard like `OriginalRequestRoutePolicyFactory`, masked `toString`.
+  Separate factory on purpose: the original request is what the client sent; this value may be replaced.
+- `bearerRelay` before a camel-http `<to>` (with `removeHeaders pattern="*" excludePattern=...`, not
+  `skipRequestHeaders=true`), `removeHeader Authorization` after. Only for targets that trust this module's key - the
+  `fetch-*` routes do NOT use it (catalog / order / payment trust `creed-author-server` → 401).
+- Logbook's servlet filter is `LOWEST_PRECEDENCE` (inside): `X-Refreshed-Access-Token` is in `logbook.obfuscate.headers`.
+- Tests: `jwt/TestJwts` (generated key, fixed clock - reuse it), `BearerRefreshCamelTest` (embedded Tomcat + CamelServlet
+  + whitelist: multicast branches, `<threads>`, `httpexchange:listUser` all off the Tomcat thread).
 
 ## mod_cluster node registration (`modcluster/`, `creed.mod-cluster.*`, OFF by default)
 

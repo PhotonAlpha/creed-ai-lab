@@ -14,7 +14,7 @@
 
     <groupId>com.creed.legacy</groupId>
     <artifactId>legacy-camel2-app</artifactId>
-    <version>1.0.0-SNAPSHOT</version>
+    <version>${revision}</version>
 
     <properties>
         <java.version>11</java.version>

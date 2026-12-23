@@ -24,9 +24,11 @@ Dependency versions live in the BOM **`creed-ai-lab-dependencies`** (imported by
 pinned in their module for that reason (listed in the BOM's header). The root keeps only plugin versions
 (`spring-boot.version` for the plugin — keep it equal to the BOM's). `flatten-maven-plugin` (`resolveCiFriendliesOnly`,
 root + BOM) installs poms with `${revision}` resolved. `maven-enforcer-plugin` (`validate`): SNAPSHOT dependencies only WARN
-during development, version ranges / LATEST / RELEASE always fail (`banDynamicVersions`); profile `release`
-(`-Drelease=true`) fails on a SNAPSHOT project version, dependency or parent, and on a SNAPSHOT `revision` (the imported
-BOM). Release with `-Drevision=x.y.z`, never `versions:set`.
+during development, version ranges / LATEST / RELEASE always fail (`banDynamicVersions`); there is no release switch - a
+non-SNAPSHOT `revision` is the release, and then a SNAPSHOT dependency or parent fails (`onlyWhenRelease`). Release with
+`-Drevision=x.y.z`, never `versions:set`. **A release is a git tag, never a branch**: `.mvn/maven.config` holds a SNAPSHOT
+on every branch (`release/*` included - the next patch's), and `Jenkinsfile` builds tag `v1.2.3` with `deploy
+-Drevision=1.2.3`; a branch build fails on a non-SNAPSHOT revision (e.g. an upmerge that brought one in).
 
 Three modules are **Node, not Maven**, and are absent from the root `pom.xml`: `creed-env-matrix-design`
 (the frontend) and `creed-mock-buddy` (Fastify 5 + TS, Node ≥22), driven with `npm`; and
