@@ -36,6 +36,31 @@ inline `<threadPool>` beans cycle with camel-spring-boot's health-check registry
 gotcha writeup (including the three schema/attribute-name traps under Camel 4's unified route model):
 `README.md`'s `<camelContext>` section.
 
+## Scheduled jobs and leader election (`camel/scheduled-routes.xml`, 2026-12-24)
+
+One `<route>` per job in `scheduledRouteContext`, from `master:<job>:quartz:scheduled/<job>?cron=...`; the endpoint options
+are explained in the file. `master:` + the `CamelClusterService` bean (`LeaderElectionConfiguration`) give the trigger to one
+instance: a Kubernetes Lease, or a file lock on one machine. **No database in this module** (asked for): no Quartz JDBC
+store, no ShedLock.
+- Camel 4.24's starters auto-configure no cluster service (`camel.cluster.*` does not exist): it has to be a bean.
+- Lease candidates are **Ready** pods with the `app` label; RBAC = leases get/create/update + pods list. The lease is
+  `creed-simple-metrics-<job>`. `KubernetesClusterService.setMasterUrl` alone was ignored - fabric8's auto-configuration
+  (in-cluster, or `kubernetes.master`) decides.
+- `mode=file` in a pod fails startup on purpose: every pod would be the leader.
+- A leader change can overlap briefly, and a crash between "sent" and "marked" repeats a batch: **jobs must stand a
+  repeat**, the audit downstream dedupes by `eventId`.
+- No servlet request, so no correlation traceId in a job's log lines - search by `exchangeId`.
+
+## Audit events (`audit/`)
+
+`AuditEventRoutePolicyFactory` (a Camel route policy + completion, **not a servlet filter - asked for**; the completion runs
+after camel-servlet wrote the response, so the servlet response has the real status; it unwraps the request to get past the
+cookie / header filters; no exchange = no event: 404, 405, `OPTIONS`) → `AuditEventRecorder`
+(bounded queue, one flusher thread; a 4xx from the store drops the batch, anything else retries) → creed-resource-jdbc.
+`AuditEventSync` = pending → downstream → mark sent. `AuditEventClient` is not the Logbook'd client on purpose, and buffers
+its requests: the bare JDK factory sends chunked, without a `Content-Length`. Never store a credential header unmasked
+(`masked-headers`).
+
 ## Two downstream-call patterns coexist
 
 - **camel-http + `LoadBalancerRoutePlanner`** (`fetch-catalog`/`fetch-order`/`fetch-payment`): routes

@@ -20,6 +20,17 @@ HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/api/*`. Requ
 
 ## Current state
 
+- 2026-12-24: **Audit events** (`audit/`, `creed.audit-event.*`; capture and sync both **off by default**). Per request
+  that reaches a Camel route (`AuditEventRoutePolicyFactory`; not 404 / 405 / `OPTIONS`) one event (ip, `X-Forwarded-For`, method, path, status, duration, traceId, headers with `Authorization` / `Cookie`
+  masked; no body, no query string) → in-memory queue → batches to creed-resource-jdbc `POST /audit-events` (this module has
+  no database). Job `audit-sync` (`resources/camel/scheduled-routes.xml`, Quartz, every minute) posts the unsent ones to
+  `CREED_AUDIT_EVENT_DOWNSTREAM_URL` as a JSON array and marks them sent. **One instance runs it**:
+  `LeaderElectionConfiguration`, `CREED_LEADER_ELECTION_MODE` `kubernetes` (Lease;
+  `openshift-learning/manifests/simple-metrics/leader-election-rbac.yaml`) or `file` (default, one machine).
+  Verified: two instances + creed-resource-jdbc on PostgreSQL + a stub downstream, 130 requests, leader killed with -9:
+  all 130 arrived once. The Lease mode against fabric8's mock API server only - **not on a real cluster**.
+  **Open**: the real downstream's contract (URL, authentication, format); creed-resource-jdbc's API has no
+  authentication; sent rows are never deleted; events in the queue are lost when a process is killed.
 - 2026-12-24: **Camel servlet mapped at `/*`** (`camel.servlet.mapping.context-path`, was `/camel/*`): the APIs are at
   `/simple/api/*`, `/simple/camel/api/*` is a 404. `MvcForwardFilterConfiguration` (only active for `/*`) hands
   `/actuator`, `/admin`, `/mock`, `/openapi`, Swagger UI and `/error` to the `DispatcherServlet` - same port and URLs as

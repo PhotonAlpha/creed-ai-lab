@@ -1,6 +1,5 @@
 package com.creed.simple.config;
 
-import lombok.extern.slf4j.Slf4j;
 import org.apache.camel.Exchange;
 import org.apache.camel.spi.CamelEvent;
 import org.apache.camel.support.EventNotifierSupport;
@@ -23,7 +22,6 @@ import org.springframework.stereotype.Component;
  * Micrometer already tags on {@code http.client.requests} for the RestClient side.
  */
 @Component
-@Slf4j
 public class CamelSendTimingEventNotifier extends EventNotifierSupport {
 
     private static final Logger METRICS = LoggerFactory.getLogger("METRICS");
@@ -43,13 +41,6 @@ public class CamelSendTimingEventNotifier extends EventNotifierSupport {
         Exchange exchange = sent.getExchange();
         Integer status = exchange.getMessage().getHeader(Exchange.HTTP_RESPONSE_CODE, Integer.class);
         METRICS.info("camel-send endpoint={} status={} timeMs={} failed={} fromRoute={} exchangeId={}",
-                URISupport.sanitizeUri(uri),
-                status != null ? status : "-",
-                sent.getTimeTaken(),
-                exchange.isFailed(),
-                exchange.getFromRouteId(),
-                exchange.getExchangeId());
-        log.info("camel-send endpoint={} status={} timeMs={} failed={} fromRoute={} exchangeId={}",
                 URISupport.sanitizeUri(uri),
                 status != null ? status : "-",
                 sent.getTimeTaken(),

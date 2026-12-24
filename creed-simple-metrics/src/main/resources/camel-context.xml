@@ -35,6 +35,9 @@
     <import resource="classpath:camel/tutorial/route-api7-httpexchange.xml"/>
     <import resource="classpath:camel/tutorial/route-api8-upload.xml"/>
 
+    <!-- ===== Scheduled jobs (quartz: cron triggers), wired in by ref below ===== -->
+    <import resource="classpath:camel/scheduled-routes.xml"/>
+
     <camelContext xmlns="http://camel.apache.org/schema/spring" allowUseOriginalMessage="true">
 <!--        <streamCaching id="cacheConfig" bufferSize="1024" spoolEnabled="true" spoolThreshold="131072" />-->
         <!-- ===== thread pools =====
@@ -53,6 +56,7 @@
         <routeContextRef ref="tutorialApi6RouteContext"/>
         <routeContextRef ref="tutorialApi7RouteContext"/>
         <routeContextRef ref="tutorialApi8RouteContext"/>
+        <routeContextRef ref="scheduledRouteContext"/>
         <restContextRef ref="tutorialRestContext"/>
 
         <!-- ===== REST transport + JSON binding ===== -->

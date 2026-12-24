@@ -1,0 +1,37 @@
+# What creed-simple-metrics needs to elect the instance that runs its scheduled jobs (creed.leader-election.mode=kubernetes,
+# LeaderElectionConfiguration). oc apply -n <project> -f openshift-learning/manifests/simple-metrics/leader-election-rbac.yaml
+# The module has no Deployment here yet; the one that runs it needs:
+#   - serviceAccountName: creed-simple-metrics, and NOT automountServiceAccountToken: false
+#   - pod label app: creed-simple-metrics (creed.leader-election.app-label)
+#   - a readinessProbe that passes: only Running and Ready pods can be the leader
+#   - CREED_LEADER_ELECTION_MODE=kubernetes, CREED_AUDIT_EVENT_CAPTURE_ENABLED=true, CREED_AUDIT_EVENT_SYNC_ENABLED=true,
+#     CREED_AUDIT_EVENT_STORE_URL (creed-resource-jdbc's Service + /api/jdbc), CREED_AUDIT_EVENT_DOWNSTREAM_URL
+# Who is the leader: oc get lease creed-simple-metrics-audit-sync
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: creed-simple-metrics
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: creed-simple-metrics-leader-election
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: creed-simple-metrics-leader-election
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: creed-simple-metrics-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: creed-simple-metrics

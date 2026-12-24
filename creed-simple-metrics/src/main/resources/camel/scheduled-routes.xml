@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Scheduled jobs: one <route> per job, started by a quartz: cron trigger on ONE instance of the application. Imported by
+  camel-context.xml and wired in with <routeContextRef ref="scheduledRouteContext"/>.
+
+  A new job: copy the route, give it its own lock name (master:<job>), trigger name (quartz:scheduled/<job>) and settings.
+
+  Endpoint options:
+    master:<job>:                 only the instance holding the lock <job> has the trigger (LeaderElectionConfiguration);
+                                  another takes over when it goes. Two can overlap briefly: a job must stand a repeat
+    stateful=true                 no overlap: a run still going when the next is due holds it back
+    trigger.misfireInstruction=2  (CronTrigger DO_NOTHING) a run held back too long is skipped, not caught up on
+    trigger.timeZone              explicit, or the cron means something else on a UTC container
+-->
+<beans xmlns="http://www.springframework.org/schema/beans"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="
+           http://www.springframework.org/schema/beans
+           http://www.springframework.org/schema/beans/spring-beans.xsd
+           http://camel.apache.org/schema/spring
+           http://camel.apache.org/schema/spring/camel-spring.xsd">
+
+    <routeContext id="scheduledRouteContext" xmlns="http://camel.apache.org/schema/spring">
+
+        <!-- Hands the stored audit events to the downstream audit system (AuditEventSync). The doTry keeps a system that is
+             away to one WARN per run; unsent events stay pending for the next one. -->
+        <route id="audit-sync" autoStartup="{{creed.audit-event.sync.enabled}}">
+            <from uri="master:audit-sync:quartz:scheduled/audit-sync?cron={{creed.audit-event.sync.cron}}&amp;trigger.timeZone={{creed.audit-event.sync.time-zone}}&amp;trigger.misfireInstruction=2&amp;stateful=true"/>
+            <doTry>
+                <to uri="bean:auditEventSync?method=run"/>
+                <log message="scheduled job ${routeId} done: ${body} events sent, exchangeId=${exchangeId}"/>
+                <doCatch>
+                    <exception>java.lang.Exception</exception>
+                    <log loggingLevel="WARN" message="scheduled job ${routeId} failed: ${exception.message}, exchangeId=${exchangeId}"/>
+                </doCatch>
+            </doTry>
+        </route>
+
+    </routeContext>
+</beans>
