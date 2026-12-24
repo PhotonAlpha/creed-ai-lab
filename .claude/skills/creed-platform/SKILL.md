@@ -70,6 +70,13 @@ Boot 4 broke the monolithic starters apart; what used to arrive transitively mus
   (`.support/scripts/pki/creed-gateway-CLI-*.p12`, alias `creed-gateway-cli`) as `--spring.ssl.bundle.jks.creed-jks-client.*` arguments.
 - **A reactive module cannot use the servlet HTTPS customizer.** `creed-gateway` is WebFlux/Netty and had a copy of the servlet modules' `TomcatHttpsConfiguration`; typed on `TomcatServletWebServerFactory` it never matched, so its SSL bundle was silently never applied. It is now `ReactiveHttpsConfiguration`, typed on `ConfigurableReactiveWebServerFactory`.
 
+## A library module's own yml
+
+Never ship an `application.yml` in a library: only the first one on the classpath is read, silently. Put defaults in
+`META-INF/creed/<module>.yml`; `creed-common-metrics`' `ModuleYamlEnvironmentPostProcessor` loads them below every
+`application*.yml`. No `spring.config.*` / `spring.profiles.*` there (startup fails) and no `-<profile>` variants. Details:
+`creed-common-metrics/HANDOFF.md`.
+
 ## Never name a source package `target`
 
 `.gitignore` has `**/target`, which matches any directory called `target` - including a Java package such as
