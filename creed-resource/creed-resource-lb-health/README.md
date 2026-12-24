@@ -132,6 +132,7 @@ webclient 时开启）恢复到那些线程上。
 |---|---|
 | `GET /cb` | 每个 cluster：熔断器状态、窗口调用数 / 失败率（-1 = 未达 `minimumNumberOfCalls`）、舱壁在途数 / 峰值、实际生效的配置 |
 | `GET /cb/call?cluster=lb-health-bulkhead` | 走该 cluster 的一次调用。熔断器打开：503 `{"rejected":"circuit-breaker"}`；舱壁满：先排队，等满 `max-wait-duration` 仍拿不到名额才 429 `{"rejected":"bulkhead"}` |
+| `GET /cb/call?cluster=lb-health-bulkhead&retry=true` | 同上，失败时重试，仍失败则降级（见下面「重试与降级」） |
 | `POST /cb/load?cluster=&rps=20&seconds=150&concurrent=false` / `GET /cb/load` / `DELETE /cb/load` | 持续调用，按秒统计 ok / failed / noInstance / rejected / bulkheadFull / waiting（排队中）/ inFlight（日志 `[LOAD]`）。`concurrent=true` 每个调用一个虚拟线程，不等上一个返回；发送结束后继续每秒一行，直到排队的调用都结束 |
 | `POST /cb/{cluster}/reset` | 重置熔断器和峰值计数 |
 
@@ -144,6 +145,19 @@ webclient 时开启）恢复到那些线程上。
 `RestTemplate` 没有超时），以及"interval 60 s、refetch 180 s，0 秒健康、1 秒宕机，持续调用"的完整推演，都在
 [`docs/resilience4j-circuit-breaker.md`](docs/resilience4j-circuit-breaker.md)。推演由 `CircuitBreakerScenarioTest`
 在虚拟时间上跑出来（`-Dscenario.print` 打印时间线）。
+
+## 重试与降级：`@Retry`（resilience4j）
+
+例子：`RetryingDownstreamCaller`，参数在 `resilience4j.retry.instances.downstream`。不用 Spring Framework 7 自带的 `@Retryable`，
+因为它没有降级方法（spring-retry 的 `@Recover` 没有后继）。
+
+- 嵌套 `Fallback( Retry( Bulkhead( CircuitBreaker( call ) ) ) )`：每次重试都重新做负载均衡，通常换到另一个实例；熔断器把**每次**尝试都计入。
+- 只重试 I/O 错误和 5xx。熔断器打开、舱壁满、没有可用实例：不重试，直接降级。
+- 降级 = `fallbackMethod`：参数与原方法相同，最后加一个异常；按异常类型选最具体的重载，没有匹配的（4xx、自身 bug）照常抛出。
+  返回上一次成功的结果（只在内存里），标记 `degraded: true`。
+- `max-attempts` **包含**第一次调用。
+- 注解靠切面实现，需要 `spring-boot-starter-aspectj`，缺了不报错也不重试；同一个类内部互相调用也不生效。
+- 日志 `[RETRY]` / `[FALLBACK]`；`/actuator/retries`、`/actuator/retryevents`，指标 `resilience4j.retry.calls`。
 
 ## 测试
 

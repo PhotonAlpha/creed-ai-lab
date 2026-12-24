@@ -6,6 +6,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.creed.resource.lbhealth.api.LbHealthController;
 import com.creed.resource.lbhealth.downstream.DownstreamCaller;
 import com.creed.resource.lbhealth.downstream.LoadRun;
+import com.creed.resource.lbhealth.downstream.RetryingDownstreamCaller;
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.bulkhead.BulkheadConfig;
 import io.github.resilience4j.bulkhead.BulkheadFullException;
@@ -14,6 +15,7 @@ import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import io.github.resilience4j.retry.RetryRegistry;
 import com.creed.resource.lbhealth.config.LbHealthConfiguration;
 import com.creed.resource.lbhealth.lb.ObservableHealthCheckServiceInstanceListSupplier;
 import com.creed.resource.lbhealth.upstream.TargetInstanceStates;
@@ -33,6 +35,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -106,6 +109,10 @@ class LbHealthApplicationTest {
     @Autowired
     DownstreamCaller downstream;
     @Autowired
+    RetryRegistry retries;
+    @Autowired
+    RetryingDownstreamCaller retrying;
+    @Autowired
     LoadRun loadRun;
 
     @AfterEach
@@ -113,6 +120,46 @@ class LbHealthApplicationTest {
         states.reset();
         circuitBreakers.getAllCircuitBreakers().forEach(CircuitBreaker::reset);
         downstream.guards().values().forEach(g -> g.peak().set(0));
+    }
+
+    /** One of three instances down, no health check on this cluster: the retry goes to the next instance. */
+    @Test
+    void aRetryReachesAnotherInstance() {
+        states.set(BULKHEAD_PORTS.getFirst(), new TargetInstanceStates.State(false, Duration.ZERO));
+        for (int i = 0; i < 6; i++) {
+            RetryingDownstreamCaller.Answer answer = retrying.call(BULKHEAD_CLUSTER);
+            assertThat(answer.degraded()).isFalse();
+            assertThat(answer.data().get("port")).isNotEqualTo(BULKHEAD_PORTS.getFirst());
+        }
+        assertThat(recorded().getNumberOfFailedCalls()).as("round robin did hit the dead one").isPositive();
+    }
+
+    @Test
+    void retriesUsedUpGiveTheLastGoodAnswerAndTheBreakerCountsEveryAttempt() {
+        RetryingDownstreamCaller.Answer good = retrying.call(BULKHEAD_CLUSTER);
+        BULKHEAD_PORTS.forEach(p -> states.set(p, new TargetInstanceStates.State(false, Duration.ZERO)));
+
+        assertThat(retrying.call(BULKHEAD_CLUSTER))
+                .isEqualTo(new RetryingDownstreamCaller.Answer(good.data(), true, "ServiceUnavailable"));
+        assertThat(recorded().getNumberOfFailedCalls()).isEqualTo(retries.retry("downstream").getRetryConfig().getMaxAttempts());
+        assertThat(recorded().getNumberOfFailedCalls()).isGreaterThan(1);
+    }
+
+    @Test
+    void anOpenBreakerGoesStraightToTheFallback() {
+        circuitBreakers.circuitBreaker(BULKHEAD_CLUSTER).transitionToOpenState();
+        assertThat(retrying.call(BULKHEAD_CLUSTER).reason()).isEqualTo("CallNotPermittedException");
+        assertThat(recorded().getNumberOfNotPermittedCalls()).as("not retried").isEqualTo(1);
+    }
+
+    /** An unknown cluster is a 400 of ours: no fallback for it, so not degraded away. */
+    @Test
+    void anExceptionWithoutAFallbackIsThrownOn() {
+        assertThatThrownBy(() -> retrying.call("typo")).isInstanceOf(ResponseStatusException.class);
+    }
+
+    private CircuitBreaker.Metrics recorded() {
+        return circuitBreakers.circuitBreaker(BULKHEAD_CLUSTER).getMetrics();
     }
 
     /**

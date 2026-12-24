@@ -73,6 +73,13 @@
             <artifactId>resilience4j-bulkhead</artifactId>
         </dependency>
 
+        <!-- resilience4j's annotations are aspects: without AspectJ on the classpath @Retry (RetryingDownstreamCaller) is
+             silently ignored. Boot 4's name for spring-boot-starter-aop. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aspectj</artifactId>
+        </dependency>
+
         <!-- HealthCheckMdc: carries the probe round's MDC to the threads a WebClient probe is logged on
              (Reactor's automatic context propagation needs it on the classpath). Boot-managed. -->
         <dependency>

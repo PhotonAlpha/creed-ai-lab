@@ -2,6 +2,7 @@ package com.creed.resource.lbhealth.api;
 
 import com.creed.resource.lbhealth.downstream.DownstreamCaller;
 import com.creed.resource.lbhealth.downstream.LoadRun;
+import com.creed.resource.lbhealth.downstream.RetryingDownstreamCaller;
 import com.creed.resource.lbhealth.config.LbHealthConfiguration;
 import io.github.resilience4j.bulkhead.Bulkhead;
 import io.github.resilience4j.bulkhead.BulkheadFullException;
@@ -34,14 +35,19 @@ import java.util.Map;
 public class CircuitBreakerController {
 
     private final DownstreamCaller caller;
+    private final RetryingDownstreamCaller retryingCaller;
     private final LoadRun loadRun;
 
-    /** {@code GET /cb/call?cluster=lb-health-bulkhead}: the load-balanced call through that cluster's guard. */
+    /**
+     * {@code GET /cb/call?cluster=lb-health-bulkhead}: the load-balanced call through that cluster's guard.
+     * {@code retry=true}: retried, then the last good answer marked as degraded instead of an error status.
+     */
     @GetMapping("/call")
-    public ResponseEntity<?> call(@RequestParam(defaultValue = LbHealthConfiguration.TARGET_SERVICE_ID) String cluster) {
+    public ResponseEntity<?> call(@RequestParam(defaultValue = LbHealthConfiguration.TARGET_SERVICE_ID) String cluster,
+                                  @RequestParam(defaultValue = "false") boolean retry) {
         DownstreamCaller.Guard guard = caller.guard(cluster); // 400 first, not a 502
         try {
-            return ResponseEntity.ok(caller.call(cluster));
+            return ResponseEntity.ok(retry ? retryingCaller.call(cluster) : caller.call(cluster));
         } catch (CallNotPermittedException e) {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(Map.of("rejected", "circuit-breaker", "state", guard.breaker().getState().name()));

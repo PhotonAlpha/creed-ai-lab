@@ -59,7 +59,7 @@ binds `resilience4j.*` on Boot 4; `resilience4j-bulkhead` added for the `Bulkhea
   a 100-call burst were recorded as 44 SUCCESSES (the predicate's `false`), and the bulkhead wait counted in the call
   duration (a 60 s wait vs the 60 s slow-call threshold). Now pinned the other way:
   `withTheBulkheadOutsideTheBreakerARejectionIsNotInTheWindow` (window = only the calls that went out), and the 9 s
-  queue of the bulkhead cluster is recorded as ~1 s. Doc §4.4 has both columns. The aspect order is inert here (no annotations).
+  queue of the bulkhead cluster is recorded as ~1 s. Doc §4.4 has both columns. The aspect order is inert here (no `@CircuitBreaker` annotation).
 - `DownstreamCircuitBreakerFailurePredicate`: failure = I/O, 5xx, 408, 429, "No instances available", anything unknown;
   `false` (= recorded as SUCCESS, not ignored - resilience4j's order is ignore → record → success) for other 4xx and
   our own rejections.
@@ -77,7 +77,7 @@ binds `resilience4j.*` on Boot 4; `resilience4j-bulkhead` added for the `Bulkhea
   Boot 4 indicator, or there will be two. Spring Cloud's discovery health indicators are off
   (`spring.cloud.discovery.client.health-indicator.enabled: false`): with simple discovery they stay UNKNOWN forever.
 - `bulkhead.configs.default.max-concurrent-calls` = 20 (was 100; 2 × 100 = Tomcat's 200 threads, risk R8).
-- Inert key: `circuit-breaker-aspect-order` (no annotations).
+- Inert key: `circuit-breaker-aspect-order` (no `@CircuitBreaker` annotation).
 
 Pinned: the bound values + predicate + per-cluster breakers/bulkheads, 50th failure opens an empty window, the other
 cluster unaffected, automatic OPEN→HALF_OPEN, bulkhead peak 10 with 60 s queueing (40/s × 3 s at 1 s per call: all 120 succeed over 13 s,
@@ -91,6 +91,13 @@ cluster defeats the slow-call rule and can pin HALF_OPEN forever): `docs/resilie
 
 Test port fix: `LbHealthApplicationTest.freePort()` binds on loopback - a wildcard `ServerSocket(0)` was handed ports
 IntelliJ holds on 127.0.0.1 (50000-50002), and those "instances" answered 503 from the first round.
+
+## Retry + fallback (2026-12-25, asked for)
+
+`RetryingDownstreamCaller`: resilience4j's `@Retry(fallbackMethod)` around `DownstreamCaller.call`, so outside the bulkhead
+and breaker; `GET /cb/call?retry=true`, `resilience4j.retry.instances.downstream`. Spring Framework 7's `@Retryable` was
+tried first and dropped the same day: it has no fallback. Needs `spring-boot-starter-aspectj`. The fallback answers with the
+last good result (in memory), `degraded: true`; the breaker counts every attempt. Tests in `LbHealthApplicationTest`.
 
 ## Run
 

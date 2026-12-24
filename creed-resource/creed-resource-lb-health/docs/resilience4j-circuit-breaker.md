@@ -333,7 +333,7 @@ t=60..199  CLOSED lb=8  ok=20 failed=0     ← 两个都在 60 秒那一轮被�
 | `slow-call-duration-threshold` | 60s | 耗时 ≥ 60 s 才算慢调用 | 生效，但实际不会触发 |
 | `event-consumer-buffer-size` | 200 | 每个熔断器在内存里保留最近 200 条事件，供 actuator `/actuator/circuitbreakerevents` 读取 | 生效（§1.1）。只是事件的历史记录，不影响熔断 |
 | `register-health-indicator` | true | 把熔断器状态加进 `/actuator/health` | 生效，但靠的是本模块的 `CircuitBreakersHealthIndicator`：resilience4j 自带的 indicator 编译时用的是 Boot 3 的 `org.springframework.boot.actuate.health`，在 Boot 4 上注册不了（§1.1）。OPEN 不会让 health 变 DOWN，除非再配 `allow-health-indicator-to-fail: true` |
-| `circuit-breaker-aspect-order`（在 `circuitbreaker:` 下，不在 `configs` 里） | 1 | `@CircuitBreaker` 注解切面的顺序。默认是 `LOWEST_PRECEDENCE - 4`，设成 1 就是最外层 | **无效**：本模块不用注解，直接调 registry。如果改用注解，见 §4.4 |
+| `circuit-breaker-aspect-order`（在 `circuitbreaker:` 下，不在 `configs` 里） | 1 | `@CircuitBreaker` 注解切面的顺序。默认是 `LOWEST_PRECEDENCE - 4`，设成 1 就是最外层 | **无效**：本模块的熔断器不用注解，直接调 registry。如果改用注解，见 §4.4 |
 | 舱壁 `max-concurrent-calls` | `configs.default`：**20**（`lb-health-bulkhead`：10） | 同一个 cluster 同时在途的调用上限（信号量）。20 是**并发数**，不是速率：调用耗时 100 ms 时约等于 200 次/秒的上限，耗时 1 s 时就只有 20 次/秒 | 生效 |
 | 舱壁 `max-wait-duration` | `configs.default`：0；`lb-health-bulkhead`：**60s** | 舱壁满时，调用在**自己的线程上**最多等多久拿名额。0 = 立刻抛 `BulkheadFullException`；60s = 排队，60 秒还拿不到名额才抛。等待期间被中断也抛 | 生效（`aCallStillWithoutAPermitAfterMaxWaitDurationIsRejected`：等满时间后被拒绝） |
 | 舱壁 `fair-call-handling-enabled` | 默认 true | 信号量是公平的：排队的调用按到达顺序拿名额，先来先进 | 生效 |
@@ -442,7 +442,7 @@ resilience4j.circuitbreaker.configs.default:
 `ignore-exceptions` 忽略的只是结果，时间在调用结束时照样记录。
 
 此外，`circuit-breaker-aspect-order: 1` 还把熔断器放到了 Retry（`LOWEST_PRECEDENCE - 5`）的**外面**：重试 3 次只算 1 次调用，
-熔断器看到的失败比下游实际挨的少（本模块没有 Retry）。
+熔断器看到的失败比下游实际挨的少（本模块只有 `@Retry` 用注解，在最外层，熔断器每次尝试都计入）。
 
 **实测**（`LbHealthApplicationTest.aSlowClusterQueuesInItsBulkheadForUpToMaxWaitDurationWithoutTouchingTheBreaker`）：
 `lb-health-bulkhead` 的 3 个实例都延迟 1 秒，并发调用 40 次/秒，持续 3 秒，`max-wait-duration: 60s`。

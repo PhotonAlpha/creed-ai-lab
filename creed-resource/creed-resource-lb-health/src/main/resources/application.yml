@@ -74,7 +74,7 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,loggers,circuitbreakers,circuitbreakerevents,bulkheads,bulkheadevents
+        include: health,info,metrics,loggers,circuitbreakers,circuitbreakerevents,bulkheads,bulkheadevents,retries,retryevents
   endpoint:
     health:
       show-details: always
@@ -103,8 +103,24 @@ logging:
 # Bulkhead(CircuitBreaker(call)) - NOT resilience4j's annotation order: a full bulkhead never reaches the breaker and
 # the bulkhead wait is not part of the call duration (docs §4.4). What every key does, how they combine, the risks: docs/resilience4j-circuit-breaker.md §4.
 # register-health-indicator works through CircuitBreakersHealthIndicator (resilience4j's own targets Boot 3's package);
-# event-consumer-buffer-size feeds /actuator/circuitbreakerevents; circuit-breaker-aspect-order is inert (no annotations).
+# event-consumer-buffer-size feeds /actuator/circuitbreakerevents; circuit-breaker-aspect-order is inert (no @CircuitBreaker annotation).
 resilience4j:
+  retry:
+    instances:
+      # @Retry on RetryingDownstreamCaller, outside the bulkhead and the breaker. A failing call holds its request thread
+      # through all the waits: keep their sum well below a second or two (here about 600 ms).
+      downstream:
+        max-attempts: 3                       # the first call included
+        wait-duration: 200ms                  # before the first retry, then × multiplier up to the maximum
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        exponential-max-wait-duration: 1s
+        enable-randomized-wait: true          # ± factor, so that callers that failed together do not come back together
+        randomized-wait-factor: 0.25
+        # Nothing else is retried: a 4xx will not change, and an open breaker or a full bulkhead must be left alone.
+        retry-exceptions:
+          - org.springframework.web.client.ResourceAccessException
+          - org.springframework.web.client.HttpServerErrorException
   bulkhead:
     configs:
       default:
