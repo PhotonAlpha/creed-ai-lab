@@ -38,6 +38,18 @@ Nothing to run. It is a dependency:
 
 Consumers: all five resource servers, `creed-author-server`, `creed-gateway-partner`, `creed-simple-metrics`.
 
+### Module defaults (`env/`)
+
+`ModuleYamlEnvironmentPostProcessor` (registered in `META-INF/spring.factories`) loads
+`META-INF/creed/<module>.yml` from every jar on the classpath, so a library module brings its defaults with the
+dependency alone. No module ships such a file yet.
+
+- **Defaults only**: any `application*.yml`, environment variable or argument wins. Placeholders resolve against the
+  whole environment; in a multi-document file the later document wins.
+- `spring.config.*` and `spring.profiles.*` in these files **fail the startup** (see Landmines).
+- Prefix the keys with the module's name: between two modules defining the same key, classpath order decides.
+- The consuming application must have `creed-common-metrics` on its classpath.
+
 ### Generic envelope (`model/`)
 
 `{"serviceResponseHeader": {requestContext, responseContext}, "serviceResponseBody": {profile, ...}}`.
@@ -76,6 +88,10 @@ returns what the `Command` bean returns. Registered by `config/CommandMappingAut
 - **JVM/system/process Micrometer binders are disabled** (`management.metrics.enable.*: false`)
   because OTel's runtime telemetry already emits native `jvm_*` series; re-enabling them produces
   duplicate series with different labels in the collector.
+- **`ModuleYamlEnvironmentPostProcessor` must run after `ConfigDataEnvironmentPostProcessor`**: both use `addLast`, so
+  running earlier would let module defaults override `application.yml`.
+- **`META-INF/creed/*.yml` bypasses Boot's config-data pipeline**: `on-profile`, `import` and `<module>-dev.yml` variants
+  do not work (a `-dev.yml` file there would load in every profile, as one more module). The first two are rejected.
 - **A `@CommandMapping` method must be overridable** — package-private or wider, not `private` / `final` /
   `static`. Otherwise the CGLIB proxy cannot intercept it and the placeholder body (`return null`) is
   served silently; the post-processor fails startup on those modifiers instead. Same for a command or
@@ -93,8 +109,9 @@ returns what the `Command` bean returns. Registered by `config/CommandMappingAut
 
 ## Open items
 
-- Tests cover only `@CommandMapping` (`command/web/CommandControllerTest`, plain web context + MockMvc,
-  deliberately not `@SpringBootTest` so the OTel starter stays out). The actuator config still only
+- Tests cover `@CommandMapping` (`command/web/CommandControllerTest`, plain web context + MockMvc,
+  deliberately not `@SpringBootTest` so the OTel starter stays out), `ActuatorMetricsLogger` and the module defaults
+  (`env/ModuleYamlEnvironmentPostProcessorTest`, a real `SpringApplication` over jars built per test). The actuator config still only
   breaks at consumer startup.
 - `@CommandMapping.skipResponseHandler` is declared but not implemented — there is no response handler
   yet (e.g. filling `responseContext.traceId` / `responseDateTime` after the command).
