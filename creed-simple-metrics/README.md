@@ -29,7 +29,7 @@ include 误杀出站、jackson 漏洞误报）、hc5 entity 一次性流的 `wri
 （独立连接池、清理线程、指标），路由写成 `<name>:https://<service-id>/...`；三种做法的对比与取舍见
 **[docs/camel-http-per-endpoint-pools.md](docs/camel-http-per-endpoint-pools.md)**。
 
-REST 走 camel-servlet，Tomcat context path 为 `/simple`，API 在 `https://localhost:8096/simple/camel/api/*`（经 httpd：`https://localhost:9443/simple/camel/api/*`）（hello / time / echo / catalog /
+REST 走 camel-servlet，Tomcat context path 为 `/simple`，API 在 `https://localhost:8096/simple/api/*`（经 httpd：`https://localhost:9443/simple/api/*`）（hello / time / echo / catalog /
 order / payment / aggregate / aggregate-notify / **fulfillment**）。`/aggregate` 与 `/aggregate-notify`
 的 multicast 现聚合三个下游集群：catalog（18081/18082）、order（18091/18092）、payment（18093/18094，
 `creed-resource-payment` 的列表端点 `GET /api/payment`），均经 `payment-resource` 等逻辑服务名由
@@ -147,7 +147,7 @@ camel:
     routes-collector-enabled: false     # 路由全在内联 <camelContext>，关掉文件收集器
   servlet:
     mapping:
-      context-path: /camel/*            # camel-servlet 挂载点
+      context-path: /*                  # camel-servlet 挂载点
 ```
 
 REST 传输 / JSON 绑定 / inlineRoutes 都在 XML 的 `<restConfiguration>` 里配，不在 `camel.rest.*`。

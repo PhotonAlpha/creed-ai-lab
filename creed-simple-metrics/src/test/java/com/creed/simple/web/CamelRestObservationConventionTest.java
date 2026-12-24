@@ -11,12 +11,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Unit tests for {@link CamelRestObservationConvention}: the {@code uri} tag is rewritten to the real
- * request path only for non-error {@code /camel/} requests (so each Camel endpoint is broken out instead
+ * request path only for non-error Camel REST requests (so each Camel endpoint is broken out instead
  * of collapsing into {@code UNKNOWN}); non-Camel paths and error responses keep the default tag.
  */
 class CamelRestObservationConventionTest {
 
-    private final CamelRestObservationConvention convention = new CamelRestObservationConvention();
+    private final CamelRestObservationConvention convention = new CamelRestObservationConvention("/*");
 
     private String uriTag(String uri, int status) {
         MockHttpServletRequest request = new MockHttpServletRequest("GET", uri);
@@ -35,14 +35,14 @@ class CamelRestObservationConventionTest {
 
     @Test
     void camelPathWithSuccessStatusGetsTheRealPathAsUri() {
-        assertThat(uriTag("/camel/api/fulfillment", 200)).isEqualTo("/camel/api/fulfillment");
+        assertThat(uriTag("/api/fulfillment", 200)).isEqualTo("/api/fulfillment");
     }
 
     @Test
     void camelPathWithErrorStatusKeepsTheDefaultTag() {
         // 404-probing bogus paths must not explode series cardinality: the path is NOT substituted,
         // so the default convention's error tag (NOT_FOUND) survives instead of the real path.
-        assertThat(uriTag("/camel/api/does-not-exist", 404)).isEqualTo("NOT_FOUND");
+        assertThat(uriTag("/api/does-not-exist", 404)).isEqualTo("NOT_FOUND");
     }
 
     @Test
@@ -52,17 +52,17 @@ class CamelRestObservationConventionTest {
 
     @Test
     void contextPathIsNotPartOfTheMatchOrTheTag() {
-        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/simple/camel/api/fulfillment");
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/simple/api/fulfillment");
         request.setContextPath("/simple");
         MockHttpServletResponse response = new MockHttpServletResponse();
         response.setStatus(200);
-        String uri = new CamelRestObservationConvention()
+        String uri = new CamelRestObservationConvention("/*")
                 .getLowCardinalityKeyValues(new ServerRequestObservationContext(request, response))
                 .stream()
                 .filter(kv -> "uri".equals(kv.getKey()))
                 .map(io.micrometer.common.KeyValue::getValue)
                 .findFirst().orElseThrow();
-        assertThat(uri).isEqualTo("/camel/api/fulfillment");
+        assertThat(uri).isEqualTo("/api/fulfillment");
     }
 
     @Test

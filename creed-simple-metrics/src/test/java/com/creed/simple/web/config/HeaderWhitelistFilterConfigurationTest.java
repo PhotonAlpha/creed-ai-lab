@@ -19,12 +19,12 @@ class HeaderWhitelistFilterConfigurationTest {
     @Test
     void registeredOnCamelJustInsideTheCookieFilter() {
         FilterRegistrationBean<HeaderWhitelistFilter> registration =
-                new HeaderWhitelistFilterConfiguration().headerWhitelistFilter(DEFAULTS);
+                new HeaderWhitelistFilterConfiguration().headerWhitelistFilter(DEFAULTS, "/*");
         int cookieOrder = new CookieSanitizingFilterConfiguration().cookieSanitizingFilter(
-                new CookieBlacklistProperties(false, List.of(), true, true, List.of("/"), List.of(), 10, 30, 5), "").getOrder();
-        int auditOrder = new AuditLoggingFilterConfiguration().auditLoggingFilter().getOrder();
+                new CookieBlacklistProperties(false, List.of(), true, true, List.of("/"), List.of(), 10, 30, 5), "", "/*").getOrder();
+        int auditOrder = new AuditLoggingFilterConfiguration().auditLoggingFilter("/*").getOrder();
 
-        assertThat(registration.getUrlPatterns()).containsExactly("/camel/*");
+        assertThat(registration.getUrlPatterns()).containsExactly("/api/*");
         assertThat(registration.getOrder()).isGreaterThan(cookieOrder).isGreaterThan(auditOrder);
     }
 

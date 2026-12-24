@@ -11,8 +11,8 @@ import java.util.Map;
 
 /**
  * Admin API over {@link HealthCheckToggle}: runtime on/off for the LB health-check layer, served by
- * the Spring MVC dispatcher (camel-servlet only owns {@code /camel/*}, so {@code /admin/**} routes
- * here like {@code /actuator/**} does).
+ * the Spring MVC dispatcher (camel-servlet is mapped at {@code /*}; {@code mvcForwardFilter} hands {@code /admin/**}
+ * over here like {@code /actuator/**}).
  *
  * <p>The flip is two-phase by design: the probe loop starts/stops immediately (see
  * {@code ToggleableHealthCheckServiceInstanceListSupplier}), but {@code choose()} keeps serving the

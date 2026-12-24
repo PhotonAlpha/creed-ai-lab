@@ -10,16 +10,25 @@ servers.
 
 ```bash
 mvn -pl creed-simple-metrics spring-boot:run -Dspring-boot.run.workingDirectory="$PWD"
-curl -k https://localhost:8096/simple/camel/api/...          # direct
-curl -k https://localhost:9443/simple/camel/api/...          # via the httpd balancer (.support/httpd)
+curl -k https://localhost:8096/simple/api/...          # direct
+curl -k https://localhost:9443/simple/api/...          # via the httpd balancer (.support/httpd)
 # register with that httpd: add the modcluster profile (application-modcluster.yml)
 mvn -pl creed-simple-metrics spring-boot:run -Dspring-boot.run.profiles=local,modcluster -Dspring-boot.run.workingDirectory="$PWD"
 ```
 
-HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/camel/*`. Requests: `.support/http-client/creed-simple-metrics.http` (through httpd by default). Needs the downstream resource servers up to aggregate.
+HTTPS `8096`, context path **`/simple`**, Camel REST under `/simple/api/*`. Requests: `.support/http-client/creed-simple-metrics.http` (through httpd by default). Needs the downstream resource servers up to aggregate.
 
 ## Current state
 
+- 2026-12-24: **Camel servlet mapped at `/*`** (`camel.servlet.mapping.context-path`, was `/camel/*`): the APIs are at
+  `/simple/api/*`, `/simple/camel/api/*` is a 404. `MvcForwardFilterConfiguration` (only active for `/*`) hands
+  `/actuator`, `/admin`, `/mock`, `/openapi`, Swagger UI and `/error` to the `DispatcherServlet` - same port and URLs as
+  before; a new MVC path must be added to `MVC_PATTERNS`. The cookie / header / legacy audit filters, the tutorial's
+  upload filter and the metric `uri` tag now take their path from the mapping (`web/CamelPaths`: `<mapping>/api/*`)
+  instead of a hard-coded `/camel/*`; entries below that say `/camel/*` mean that path. Verified on a running node
+  (actuator, admin, mock, Swagger UI, Boot's error body, cookie expiry, audit lines, metric tags); all module tests pass.
+  **Open**: `/camel/api` is still in `tutorial/openapi.yaml` (Swagger UI "try it out"), `docs/`, `k6TestRun/`,
+  `.support/http-client/creed-simple-metrics.http`, `.support/httpd/README.md` and one Grafana dashboard.
 - 2026-12-16: **`LoadBalancerRoutePlanner` scheme = `LoadBalancerUriTools.reconstructURI`'s rule** (asked for): endpoint
   scheme, http→https for a secure instance, never downgraded (was: instance wins, so an `https://` endpoint on an
   `http://`-registered instance went out in plaintext). Verified first with the real auto-configuration + a

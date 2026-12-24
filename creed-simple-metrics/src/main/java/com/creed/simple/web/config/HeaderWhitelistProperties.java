@@ -7,7 +7,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 import java.util.List;
 
 /**
- * {@code creed.header-whitelist.*} - which request headers business code on {@code /camel/*} may see, and which
+ * {@code creed.header-whitelist.*} - which request headers business code on the Camel REST API may see, and which
  * response headers may leave. See {@link HeaderWhitelist} and {@code HeaderWhitelistFilter}.
  *
  * @param enabled  off (default): nothing is filtered

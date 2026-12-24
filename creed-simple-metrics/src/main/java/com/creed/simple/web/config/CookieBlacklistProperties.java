@@ -7,7 +7,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 import java.util.List;
 
 /**
- * {@code creed.cookie-blacklist.*} - which cookie names are kept away from {@code /camel/*} (both ways) and cleared in
+ * {@code creed.cookie-blacklist.*} - which cookie names are kept away from the Camel REST API (both ways) and cleared in
  * the browser. See {@link CookieBlacklist} and {@code CookieSanitizingFilter}.
  *
  * @param enabled                off (default): only the RFC 6265 check runs

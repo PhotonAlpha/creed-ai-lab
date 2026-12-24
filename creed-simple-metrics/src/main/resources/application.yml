@@ -3,7 +3,7 @@ server:
   servlet:
     # The Tomcat context this node is — and therefore the context mod_cluster registers with the httpd
     # balancer (ENABLE-APP Context=/simple), so httpd forwards only /simple/* here. Everything moves
-    # under it: /simple/camel/api/*, /simple/admin/*, /simple/actuator/* (monitoring/prometheus.yml
+    # under it: /simple/api/*, /simple/admin/*, /simple/actuator/* (monitoring/prometheus.yml
     # scrapes /simple/actuator/prometheus).
     context-path: ${CREED_SIMPLE_CONTEXT_PATH:/simple}
   # HTTP header size limits (Tomcat: maxHttpRequestHeaderSize / maxHttpResponseHeaderSize). Tomcat's error text says
@@ -94,17 +94,24 @@ camel:
   servlet:
     mapping:
       # CamelHttpTransportServlet mount point, relative to server.servlet.context-path above; APIs live
-      # under https://host:8096/simple/camel/api/*
-      context-path: /camel/*
+      # under https://host:8096/simple/api/*. At /* it also beats the "/" DispatcherServlet for actuator, /admin,
+      # /mock and Swagger UI: MvcForwardFilterConfiguration forwards those paths (add new MVC paths there). The
+      # cookie / header / audit filters and the uri metric tag follow this value (CamelPaths).
+      context-path: /*
       # SAME switch as creed.camel.enabled below, and it must stay that way: this servlet is mapped at
-      # /camel/* whenever camel-servlet is on the classpath, and a servlet mapping beats the "/"
+      # context-path whenever camel-servlet is on the classpath, and that mapping beats the "/"
       # DispatcherServlet — so leaving it registered with Camel disabled would swallow every request
-      # meant for com.creed.simple.rest.RestApiController (which serves the same /camel/api/* paths).
+      # meant for com.creed.simple.rest.RestApiController (which serves the same API paths).
       enabled: ${CREED_CAMEL_ENABLED:true}
 
 # Expose the metrics endpoint so the HttpClient 5 pool gauges (httpclient5.pool.connections.*)
 # registered in CamelHttpClientConfiguration are visible via actuator.
 management:
+  endpoint:
+    health:
+      probes:
+        enabled: true
+        add-additional-paths: true
   endpoints:
     web:
       exposure:
@@ -121,7 +128,7 @@ management:
     distribution:
       # Emit http_server_requests_seconds_bucket so the dashboard's HTTP latency panel can use
       # histogram_quantile (p95/p99). Off by default — without this only _count/_sum/_max exist.
-      # Camel REST calls (/camel/api/*) flow through the same ServerHttpObservationFilter, so once
+      # Camel REST calls (/api/*) flow through the same ServerHttpObservationFilter, so once
       # buckets are on AND CamelRestObservationConvention gives them a real uri, they show up here too.
       percentiles-histogram:
         http.server.requests: true
@@ -137,7 +144,7 @@ management:
         http.client.requests: 10s
 
 # Zalando Logbook: request/response audit for BOTH directions — the auto-registered servlet
-# filter (inbound /camel/*, replaces the legacy AuditLoggingFilter) and the LogbookHttpExecHandler
+# filter (inbound, replaces the legacy AuditLoggingFilter) and the LogbookHttpExecHandler
 # on the two hc5 clients (downstream calls, see CamelConfig / CookieRelayRestClientConfiguration).
 # Lines go to the `org.zalando.logbook.Logbook` logger at TRACE, routed to its own async appender —
 # see logback-spring.xml's ASYNC_LOGBOOK. Extra tuning beyond plain properties (the request condition,
@@ -145,7 +152,10 @@ management:
 logbook:
   predicate:
     exclude:
-      - path: /actuator/**   # keep scrape traffic out of the audit log
+      # keep scrape traffic out of the audit log. Inbound paths include the context path; the second one is for outbound
+      # calls (the downstreams' health checks), whose path has none of ours.
+      - path: ${server.servlet.context-path:}/actuator/**
+      - path: /actuator/**
   client:
     predicate:
       exclude: []
@@ -170,7 +180,7 @@ logbook:
 creed:
   # ===== Camel 还是 Spring MVC：整个模块的 REST 实现二选一 =====
   # true （默认）：camel-context.xml 的路由 + camel-servlet + camel-http（CamelConfig / CamelRoutesConfiguration）。
-  # false        ：同样的 /camel/api/* 端点改由 com.creed.simple.rest 下的 Spring MVC controller +
+  # false        ：同样的 /api/* 端点改由 com.creed.simple.rest 下的 Spring MVC controller +
   #                RestClient 提供（RestConfig），下游调用仍走 LoadBalancerRoutePlanner、同样的 mTLS 池和
   #                Logbook/Observation/LB 三层审计，业务逻辑（过滤/结算报文/cookie 复现）由 pipeline 包共用。
   # 一个变量同时驱动上面的 camel.servlet.mapping.enabled，别单独改其中一个。
@@ -222,7 +232,7 @@ creed:
         max-total: 10
         max-per-route: 5
         response-timeout: 60s
-  # ===== /camel/* 的 Cookie 黑名单（CookieSanitizingFilter；RFC 6265 校验始终开启）=====
+  # ===== Camel REST API（/api/*）的 Cookie 黑名单（CookieSanitizingFilter；RFC 6265 校验始终开启）=====
   # 名单里的 Cookie：请求里去掉（业务看不到）、回一个过期的 Set-Cookie 让浏览器删掉、响应里不准写出。不在名单里的照常放行。
   # JSESSIONID 永远不管（不删、不过期、不拦，会话 Cookie 归 Tomcat 管），名单里的 glob 匹配到它也不算。
   # 名字是 glob：* 任意串，? 一个字符；默认不区分大小写（ignore-case）。
@@ -245,7 +255,7 @@ creed:
     max-expiries-per-response: ${CREED_COOKIE_BLACKLIST_MAX_EXPIRIES:10}
     max-response-headers: ${CREED_MAX_RESPONSE_HEADERS:30}
     reserved-headers: 5
-  # ===== /camel/* 的 Header 白名单（HeaderWhitelistFilter，排在 Cookie 过滤器里面一层）=====
+  # ===== Camel REST API（/api/*）的 Header 白名单（HeaderWhitelistFilter，排在 Cookie 过滤器里面一层）=====
   # request：不在名单里的请求头，对业务来说不存在（getHeader 为 null，getHeaderNames 里没有；Camel 的 exchange 里也就没有）。
   # response：业务写出（setHeader / addHeader / int / date）的头不在名单里就丢弃。名字是 glob（* 任意串，? 一个字符），
   # 永远不区分大小写（HTTP 头名本身不区分）。永远保留、不用写：Content-Type / Content-Length / Transfer-Encoding /
@@ -293,11 +303,11 @@ creed:
   # logbook.* since they're this module's own additions, not Logbook's own config surface.
   logbook:
     # Bound to web/logbook/CreedLogbookProperties. Paths below are matched against Logbook's request path:
-    # inbound (servlet) = the full request URI incl. the context path (/simple/camel/api/...), outbound (hc5)
+    # inbound (servlet) = the full request URI incl. the context path (/simple/api/...), outbound (hc5)
     # = the downstream path (/api/catalog/...).
     # Ant-style path patterns whose RESPONSE BODY is not buffered/logged; the request (body included) and the
     # response's status line + headers are still logged. For bulk / large responses where only the headers matter.
-    # To drop a path from the audit ENTIRELY use Logbook's own logbook.predicate.exclude (as /actuator/** above).
+    # To drop a path from the audit ENTIRELY use Logbook's own logbook.predicate.exclude (as for actuator above).
     skip-paths:
       - xxx
       - bbb

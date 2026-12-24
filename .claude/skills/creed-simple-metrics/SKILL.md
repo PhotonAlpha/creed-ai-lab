@@ -6,9 +6,23 @@ description: The creed-simple-metrics module — a Camel-on-Spring-Boot servlet 
 # creed-simple-metrics
 
 Camel-on-Spring-Boot servlet gateway. HTTPS `8096`, Tomcat context path **`/simple`**, Camel REST under
-`https://host:8096/simple/camel/api/*` (`camel.servlet.mapping.context-path=/camel/*` is relative to it). See [[creed-platform]] for ports/mTLS/SSL-bundle
+`https://host:8096/simple/api/*` (`camel.servlet.mapping.context-path=/*` is relative to it; `/camel/*` until 2026-12-24). See [[creed-platform]] for ports/mTLS/SSL-bundle
 conventions shared across the mesh, and [[creed-resource-catalog]]/[[creed-resource-order]]/
 [[creed-resource-payment]] for the three downstream resource servers it aggregates.
+
+## Camel servlet at `/*` (2026-12-24)
+
+`/*` beats the `DispatcherServlet`'s `/`, so `web/config/MvcForwardFilterConfiguration` hands the MVC paths
+(`MVC_PATTERNS`: actuator, admin, mock, openapi, Swagger UI, `/error`) to it. Rules:
+- **A new `@RestController` path must be added to `MVC_PATTERNS`**, or it is a Camel 404.
+- It calls `dispatcherServlet.service(..)`. Not `getNamedDispatcher().forward()`: Tomcat closes the response after a
+  forward, so Logbook / audit's buffered body is lost, and `/error` recursed to a stack overflow. Not an extra
+  `/actuator/*` servlet mapping either: Spring strips the prefix (404). `setLoadOnStartup(1)` is needed - the container
+  never sees a request for the servlet, so a lazy one is never `init()`ed (NPE). Logbook's filter is moved to
+  `LOWEST_PRECEDENCE - 1`: on a tie it ran after this one, i.e. never, and `/admin` / `/mock` went unlogged.
+- **Never spell out `/camel/*` in a filter**: `web/CamelPaths` derives `<mapping>/api/*` for the cookie / header / audit /
+  upload filters and the metric `uri` tag. Hard-coded, they silently stopped matching when the mapping moved. "On
+  `/camel/*`" below means that path. A `<rest>` outside `/api` would bypass all of them.
 
 ## Route DSL: classic `<camelContext>` Spring XML
 

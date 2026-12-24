@@ -44,7 +44,7 @@ import java.util.Set;
  *       can never swallow the response body.</li>
  * </ul>
  *
- * <p>Registered (scoped to {@code /camel/*}, not annotated {@code @Component}) by
+ * <p>Registered (scoped to the Camel REST API, not annotated {@code @Component}) by
  * {@link AuditLoggingFilterConfiguration} so it does not also wrap {@code /actuator}.
  */
 public class AuditLoggingFilter extends OncePerRequestFilter {

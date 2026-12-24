@@ -1,5 +1,6 @@
 package com.creed.simple.web.config;
 
+import com.creed.simple.web.CamelPaths;
 import com.creed.simple.web.filter.AuditLoggingFilter;
 import com.creed.simple.web.filter.CookieSanitizingFilter;
 import com.creed.simple.web.filter.CookieBlacklist;
@@ -14,7 +15,7 @@ import org.springframework.core.Ordered;
 /**
  * Registers {@link CookieSanitizingFilter} explicitly so it can be:
  * <ul>
- *   <li><b>scoped</b> to {@code /camel/*} — the same API surface as {@link AuditLoggingFilter}
+ *   <li><b>scoped</b> to the Camel REST API ({@link CamelPaths}) — the same API surface as {@link AuditLoggingFilter}
  *       (actuator scrape traffic carries no cookies worth sanitizing);</li>
  *   <li><b>ordered just inside</b> the audit filter ({@link Ordered#HIGHEST_PRECEDENCE} {@code + 10}) so
  *       the audit log still records the raw inbound cookies while downstream business code receives the
@@ -32,13 +33,15 @@ public class CookieSanitizingFilterConfiguration {
     @Bean
     FilterRegistrationBean<CookieSanitizingFilter> cookieSanitizingFilter(
             CookieBlacklistProperties properties,
-            @Value("${server.servlet.context-path:}") String contextPath) {
+            @Value("${server.servlet.context-path:}") String contextPath,
+            @Value(CamelPaths.MAPPING) String camelMapping) {
+        String pattern = CamelPaths.apiPattern(camelMapping);
         CookieBlacklist blacklist = properties.toBlacklist();
         CookieSanitizingFilter filter = new CookieSanitizingFilter(blacklist);
         if (blacklist.enabled() && blacklist.names().isEmpty()) {
             log.warn("creed.cookie-blacklist is enabled with no names: it blocks nothing");
         } else {
-            log.info("cookie sanitizing on /camel/*: RFC 6265 + {}", blacklist);
+            log.info("cookie sanitizing on {}: RFC 6265 + {}", pattern, blacklist);
         }
         int perCookie = filter.expiryHeadersPerCookie(contextPath);
         int mostEver = blacklist.expiryBudget(0); // a response with no headers of its own
@@ -49,7 +52,7 @@ public class CookieSanitizingFilterConfiguration {
                             + "may survive on the others", perCookie, mostEver, mostEver);
         }
         FilterRegistrationBean<CookieSanitizingFilter> registration = new FilterRegistrationBean<>(filter);
-        registration.addUrlPatterns("/camel/*");
+        registration.addUrlPatterns(pattern);
         registration.setName("cookieSanitizingFilter");
         registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
         return registration;

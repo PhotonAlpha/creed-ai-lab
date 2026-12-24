@@ -9,7 +9,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Unit tests for {@link AuditLoggingFilterConfiguration}: the {@link AuditLoggingFilter} is registered
- * scoped to {@code /camel/*} and ordered outermost ({@link Ordered#HIGHEST_PRECEDENCE}) so its caching
+ * scoped to the Camel REST API and ordered outermost ({@link Ordered#HIGHEST_PRECEDENCE}) so its caching
  * wrappers are installed before any other filter reads the body.
  */
 class AuditLoggingFilterConfigurationTest {
@@ -18,10 +18,10 @@ class AuditLoggingFilterConfigurationTest {
 
     @Test
     void registersAuditFilterScopedToCamelAndOutermost() {
-        FilterRegistrationBean<AuditLoggingFilter> registration = config.auditLoggingFilter();
+        FilterRegistrationBean<AuditLoggingFilter> registration = config.auditLoggingFilter("/*");
 
         assertThat(registration.getFilter()).isInstanceOf(AuditLoggingFilter.class);
-        assertThat(registration.getUrlPatterns()).containsExactly("/camel/*");
+        assertThat(registration.getUrlPatterns()).containsExactly("/api/*");
         assertThat(registration.getOrder()).isEqualTo(Ordered.HIGHEST_PRECEDENCE);
     }
 }

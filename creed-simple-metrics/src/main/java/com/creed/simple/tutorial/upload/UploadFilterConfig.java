@@ -1,5 +1,7 @@
 package com.creed.simple.tutorial.upload;
 
+import com.creed.simple.web.CamelPaths;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -15,10 +17,11 @@ import org.springframework.context.annotation.Configuration;
 public class UploadFilterConfig {
 
     @Bean
-    public FilterRegistrationBean<Base64FileMultipartFilter> base64FileMultipartFilter() {
+    public FilterRegistrationBean<Base64FileMultipartFilter> base64FileMultipartFilter(
+            @Value(CamelPaths.MAPPING) String camelMapping) {
         FilterRegistrationBean<Base64FileMultipartFilter> registration =
                 new FilterRegistrationBean<>(new Base64FileMultipartFilter());
-        registration.addUrlPatterns("/camel/api/v1/files/*");
+        registration.addUrlPatterns(CamelPaths.apiPrefix(camelMapping) + "v1/files/*");
         registration.setName("base64FileMultipartFilter");
         return registration;
     }

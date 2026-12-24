@@ -28,7 +28,7 @@ import java.util.List;
  *       int / date variants) is dropped as it is written. {@code setHeader(name, null)} - a removal - always passes.</li>
  * </ul>
  *
- * <p>Registered on {@code /camel/*} just inside {@link CookieSanitizingFilter}, so the audit log still records the raw
+ * <p>Registered on the Camel REST API just inside {@link CookieSanitizingFilter}, so the audit log still records the raw
  * request and the cookie rules (it owns {@code Cookie} / {@code Set-Cookie}) run first.
  *
  * <p><b>Out of reach</b>: what bypasses the header API ({@code setContentType}, {@code setContentLength},
