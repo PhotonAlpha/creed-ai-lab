@@ -45,6 +45,9 @@ template cache forever unless `template-update-delay` (dev: `0s`, location `file
 
 ## Gotchas
 
+- **Writes: audit events only**, through `auditWriteDataSource` (`@Bean(defaultCandidate = false)`, injected by
+  `@Qualifier`: a plain second `DataSource` bean would switch off Boot's read-only one). Don't drop `read-only: true` for a
+  new write - use that pool.
 - Directive args that may be absent need `!` (`of=sort!`), or FreeMarker fails with "undefined" first.
 - Whitespace: `SqlTemplates.tidy` strips per-line indentation and blank lines — a multi-line string literal would
   lose its indentation; keep literals on one line.

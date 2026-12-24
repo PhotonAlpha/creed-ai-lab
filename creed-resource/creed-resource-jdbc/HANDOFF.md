@@ -19,6 +19,11 @@ rendered statement at DEBUG. Profile `h2`: in-memory H2 in PostgreSQL mode, same
 
 ## Current state
 
+- **Audit events** (2026-12-24, the only writes; asked for by creed-simple-metrics, which has no database): `POST
+  /audit-events` (batch ≤ 500, a known `eventId` is skipped), `GET /audit-events/pending?limit=`, `POST
+  /audit-events/sent`. `V3__audit_event.sql`, `sql/audit/*.ftl`, `AuditEvents`. Writes go through their own pool,
+  `auditWriteDataSource` (`creed.jdbc.audit.db-user` / `db-password`, default = `spring.datasource`'s); every query keeps
+  the read-only one. Tests: `AuditEventApiTest`; run on PostgreSQL too.
 - **API**: `GET /orders` (status, customer, ids, from, to, minAmount, sort, direction, page, size — all optional,
   validated in `OrderSearchRequest`; 400 problem+json names the parameter), `GET /orders/{id}` (404),
   `GET /reports/order-stats?groupBy=STATUS|TIER&from&to&excludeCancelled`.
@@ -55,5 +60,8 @@ rendered statement at DEBUG. Profile `h2`: in-memory H2 in PostgreSQL mode, same
 
 ## Open
 
+- **The audit API has no authentication** (nor has the rest of the module): anyone who reaches the port can read, add and
+  mark events. Restrict it (NetworkPolicy) or add a token before production.
+- `audit_event` grows by a row per API request: no retention job yet.
 - A SELECT-only PostgreSQL role (`CREATE ROLE creed_jdbc_reader … GRANT SELECT`) and a separate Flyway user.
 - No actuator / creed-common-metrics yet (no OTel, no `/actuator`).

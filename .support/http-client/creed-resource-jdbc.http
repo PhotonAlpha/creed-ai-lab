@@ -38,3 +38,18 @@ GET {{base}}/reports/order-stats
 
 ### 10. per customer tier, without cancelled orders, December only
 GET {{base}}/reports/order-stats?groupBy=TIER&excludeCancelled=true&from=2026-12-01T00:00:00Z&to=2027-01-01T00:00:00Z
+
+### 11. store audit events (creed-simple-metrics does this); a known eventId is skipped
+POST {{base}}/audit-events
+Content-Type: application/json
+
+{"events": [{"eventId": "demo-1", "occurredAt": "2026-12-24T08:00:00Z", "service": "demo", "instance": "local", "method": "GET", "path": "/api/hello", "clientIp": "127.0.0.1", "status": 200, "durationMs": 5, "headers": {"Accept": ["*/*"]}}]}
+
+### 12. not yet handed to the downstream, oldest first
+GET {{base}}/audit-events/pending?limit=10
+
+### 13. mark as handed over
+POST {{base}}/audit-events/sent
+Content-Type: application/json
+
+{"eventIds": ["demo-1"]}

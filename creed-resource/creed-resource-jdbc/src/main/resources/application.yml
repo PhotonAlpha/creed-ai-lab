@@ -1,4 +1,4 @@
-# Read-only queries over plain JDBC; the SQL lives in FreeMarker templates under sql/ (values bound as :name, never
+# Read-only queries over plain JDBC (audit events are written, on a pool of their own: AuditWriteDataSourceConfiguration); the SQL lives in FreeMarker templates under sql/ (values bound as :name, never
 # interpolated - SqlTemplateLint fails startup otherwise). HTTP 18114, context path /api/jdbc. From the repo root:
 #
 #   mvn -pl creed-resource/creed-resource-jdbc spring-boot:run -Dspring-boot.run.workingDirectory="$PWD"

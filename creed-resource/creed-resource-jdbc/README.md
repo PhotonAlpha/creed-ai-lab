@@ -1,6 +1,6 @@
 # creed-resource-jdbc
 
-用纯 JDBC 做只读查询（Spring `JdbcClient`），**SQL 写在 FreeMarker 模板里**（`src/main/resources/sql/**/*.ftl`）。
+用纯 JDBC 做只读查询（Spring `JdbcClient`；唯一的写入是审计事件 `/audit-events`，走单独的可写连接池），**SQL 写在 FreeMarker 模板里**（`src/main/resources/sql/**/*.ftl`）。
 FreeMarker 只决定 SQL 的**结构**：加哪些条件、关联哪张表、按哪一列排序；所有的**值**都写成命名参数 `:name`，
 交给 JDBC 驱动绑定。思路和 MyBatis 的动态 SQL 一样，只是不引入 ORM。
 
