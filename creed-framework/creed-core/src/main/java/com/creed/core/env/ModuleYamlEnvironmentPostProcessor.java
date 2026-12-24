@@ -1,8 +1,4 @@
-package com.creed.metrics.env;
-
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.util.List;
+package com.creed.core.env;
 
 import org.apache.commons.logging.Log;
 import org.springframework.boot.EnvironmentPostProcessor;
@@ -15,6 +11,10 @@ import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.util.List;
 
 /**
  * Loads every module's own defaults from {@code META-INF/creed/<module>.yml}, so that adding the dependency is

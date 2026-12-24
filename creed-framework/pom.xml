@@ -17,5 +17,6 @@
 
     <modules>
         <module>creed-tracker</module>
+        <module>creed-core</module>
     </modules>
 </project>

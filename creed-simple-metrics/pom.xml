@@ -205,6 +205,10 @@
         <!-- No creed-common-metrics (removed 2026-12-09): it brought micrometer-tracing-bridge-otel +
              opentelemetry-spring-boot-starter next to Brave (two bridges, one Tracer slot). The one class used here,
              ConnectionPoolMetrics, now lives in com.creed.simple.lb. -->
+        <dependency>
+            <groupId>com.creed</groupId>
+            <artifactId>creed-core</artifactId>
+        </dependency>
     </dependencies>
 
     <build>

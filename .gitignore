@@ -28,3 +28,4 @@ creed-env-matrix-design/package-lock.json
 
 # flatten-maven-plugin output (installed instead of pom.xml; ${revision} resolved)
 .flattened-pom.xml
+tmp

@@ -107,12 +107,17 @@
             <dependency>
                 <groupId>com.creed</groupId>
                 <artifactId>creed-common-metrics</artifactId>
-                <version>${project.version}</version>
+                <version>${revision}</version>
             </dependency>
             <dependency>
                 <groupId>com.creed</groupId>
                 <artifactId>creed-tracker</artifactId>
-                <version>${project.version}</version>
+                <version>${revision}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.creed</groupId>
+                <artifactId>creed-core</artifactId>
+                <version>${revision}</version>
             </dependency>
 
             <!-- ===== platform BOMs (order matters: first import wins) ===== -->
